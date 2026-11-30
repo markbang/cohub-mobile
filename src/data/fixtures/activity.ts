@@ -83,7 +83,7 @@ export function fixtureActivity(now: number): UserActivityResponse {
     days: HEATMAP_DAYS,
     range: { from: new Date(now - HEATMAP_DAYS * DAY_MS).toISOString(), to: new Date(now).toISOString() },
     rankings: {
-      llmModels: [{ provider: "cohub", model: "claude-sonnet", totalTokens, requestCount, costTotal }],
+      llmModels: [{ harness: "cohub", credential: "platform", provider: "cohub", host: null, model: "claude-sonnet", totalTokens, requestCount, costTotal }],
       generationModels: [],
       apps: [],
     },

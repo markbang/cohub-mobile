@@ -9,7 +9,7 @@
         "@legendapp/list": "^3.6.0",
         "@lobehub/icons-rn": "^2.14.0",
         "@logto/rn": "^1.3.0",
-        "@neta-art/cohub": "^13.26.0",
+        "@neta-art/cohub": "^13.34.1",
         "@react-native-async-storage/async-storage": "~2.2.0",
         "@shikijs/langs": "^4.5.0",
         "@shikijs/themes": "^4.5.0",
@@ -387,7 +387,7 @@
 
     "@logto/rn": ["@logto/rn@1.3.0", "", { "dependencies": { "@logto/client": "3.1.2", "@logto/js": "5.1.1", "crypto-es": "^2.1.0", "js-base64": "^3.7.7" }, "peerDependencies": { "@react-native-async-storage/async-storage": ">=1.23.1 <3", "expo-crypto": ">=14.0.2 <58", "expo-secure-store": ">=14.0.1 <58", "expo-web-browser": ">=14.0.2 <58", "react-native": ">=0.76.0 <1" } }, "sha512-GZtaMGsR0HeKUIm8XQ4rjqpzN0rX2RMq43S4n+bhw827P1bcIQLZEJVx3WUB2odB4hGc2mqEOLWgbyUhvcWQWw=="],
 
-    "@neta-art/cohub": ["@neta-art/cohub@13.26.0", "", { "dependencies": { "@chenglou/pretext": "1.0.0", "es-module-lexer": "3.0.5", "perfect-freehand": "1.2.3", "zod": "^4.6.7" }, "peerDependencies": { "@napi-rs/canvas": "^1.0.2", "@pixi/3d": "0.1.0", "pixi.js": "^8.23.0" }, "optionalPeers": ["@napi-rs/canvas", "@pixi/3d", "pixi.js"] }, "sha512-gJWU0RkXzQ9bc0yf/8opIbxyizf/AMrGrI/ENbqhD+un+Pc1gUKXzLFoW6OKlYJov3uKhr2A3cSulz/DrYkeoA=="],
+    "@neta-art/cohub": ["@neta-art/cohub@13.34.1", "", { "dependencies": { "@chenglou/pretext": "1.0.0", "es-module-lexer": "3.0.5", "perfect-freehand": "1.2.3", "zod": "^4.6.7" }, "peerDependencies": { "@napi-rs/canvas": "^1.0.2", "@pixi/3d": "0.1.0", "pixi.js": "^8.23.0" }, "optionalPeers": ["@napi-rs/canvas", "@pixi/3d", "pixi.js"] }, "sha512-8KqmpxhejOxvZPFZYvyWmr1zjZ6DGE5uayN2NnBNjkSLYSATkJyTuEY4qtSIYUkH+8bOUb2xYErVmxjHaApVKQ=="],
 
     "@noxcturnal/noxcturnal-darwin-arm64": ["@noxcturnal/noxcturnal-darwin-arm64@0.1.9", "", { "os": "darwin", "cpu": "arm64" }, "sha512-CJWyUWfp+/vnLTdaFoYHXV7abCA1qO0VClPgFRjv2FbMFQ81XhWZcG9hPdt4FzSZ1oqqiQqlvpk7hA/Nh8ML9g=="],
 

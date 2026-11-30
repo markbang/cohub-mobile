@@ -1,13 +1,14 @@
 import * as ImagePicker from "expo-image-picker";
 import * as Clipboard from "expo-clipboard";
 import { File as ExpoFile } from "expo-file-system";
-import type {
-	BillingCatalog,
-	BillingCreditStatus,
-	Channel,
-	CohubClient,
-	UserActivityResponse,
-	UserProfile,
+import {
+	harnessLabel,
+	type BillingCatalog,
+	type BillingCreditStatus,
+	type Channel,
+	type CohubClient,
+	type UserActivityResponse,
+	type UserProfile,
 } from "@neta-art/cohub";
 import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -33,7 +34,7 @@ import { useProfileSession } from "@/src/auth/profile-session";
 import { useAppActions } from "@/src/data/context";
 import { useScreenQuery } from "@/src/data/query";
 import { keepPreviousData, useQueryClient } from "@tanstack/react-query";
-import { useTranslation } from "@/src/i18n";
+import { useTranslation, type Translate } from "@/src/i18n";
 import { settingsSections, type SettingsSection } from "@/src/data/settings-navigation";
 import {
 	registerForPushNotifications,
@@ -309,6 +310,13 @@ function ProfileSection({
 	);
 }
 
+/** One model can rank once per harness, credential and endpoint, so the subtitle names whichever of those tells its rows apart. */
+function modelUsageSource(t: Translate, item: UserActivityResponse["rankings"]["llmModels"][number]) {
+	const source = item.host && item.host !== item.provider ? `${item.provider} · ${item.host}` : item.provider;
+	if (item.harness !== "cohub") return `${harnessLabel(item.harness)} · ${source}`;
+	return item.credential === "user" ? `${t("settings.activity.ownKey")} · ${source}` : source;
+}
+
 function ActivitySection({ client }: { client: CohubClient | null }) {
 	const { t } = useTranslation();
 	const [days, setDays] = useState(30);
@@ -347,10 +355,10 @@ function ActivitySection({ client }: { client: CohubClient | null }) {
 					<SettingsGroup label={t("settings.activity.topModels")}>
 						{topModels.map((item, index) => (
 							<GroupRow
-								key={`${item.provider}/${item.model}`}
+								key={`${item.harness}:${item.credential}:${item.provider}:${item.host}:${item.model}`}
 								leading={<GroupSlot><Text className="text-subhead tabular-nums text-fg-faint">{index + 1}</Text></GroupSlot>}
 								title={item.model}
-								subtitle={item.provider}
+								subtitle={modelUsageSource(t, item)}
 								trailing={<Text className="text-subhead tabular-nums text-fg-muted">{formatNumber(item.totalTokens)}</Text>}
 								last={index === topModels.length - 1}
 							/>

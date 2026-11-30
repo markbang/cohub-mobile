@@ -501,6 +501,7 @@ export const zh: Record<TranslationKey, string> = {
   "settings.activity.metric.success": "成功",
   "settings.activity.topModels": "热门模型",
   "settings.activity.noUsage": "该时段没有模型使用记录。",
+  "settings.activity.ownKey": "自有密钥",
   "settings.activity.range.oneYear": "1 年",
   "settings.activity.range.days": "{days} 天",
 

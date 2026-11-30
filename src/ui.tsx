@@ -21,7 +21,7 @@ import {
 } from "react-native";
 import { KeyboardAvoidingView, KeyboardEvents } from "react-native-keyboard-controller";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
-import { ClaudeCode, CodeBuddy, Codex, Cursor, Pi } from "@lobehub/icons-rn";
+import { Antigravity, ClaudeCode, CodeBuddy, Codex, Cursor, Pi } from "@lobehub/icons-rn";
 import { harnessLabel as labelForHarness, type HarnessKind, type LocalHarness } from "@neta-art/cohub";
 import Animated, { Easing, FadeIn, FadeOut, LayoutAnimationConfig, useAnimatedStyle, useSharedValue, withSpring, withTiming, type SharedValue } from "react-native-reanimated";
 import type { IconName } from "@/src/icons";
@@ -86,6 +86,7 @@ const LOCAL_HARNESS_ICONS: Record<LocalHarness, ComponentType<{ size?: number; c
   claude: ClaudeCode.Color,
   workbuddy: CodeBuddy.Color,
   cursor: Cursor,
+  antigravity: Antigravity.Color,
 };
 
 /** Brand marks keep their colors; Pi's and Cursor's marks are monochrome, so `color` makes them follow the theme text. */

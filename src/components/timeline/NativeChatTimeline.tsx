@@ -1,4 +1,4 @@
-import type { CohubClient, MessageRecord, SessionRecord, SessionTurnRecord } from "@neta-art/cohub";
+import { canForkTurn, type CohubClient, type MessageRecord, type SessionRecord, type SessionTurnRecord } from "@neta-art/cohub";
 import { useQueries } from "@tanstack/react-query";
 import { useRouter } from "expo-router";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
@@ -15,7 +15,7 @@ import { isDeliveredMessage } from "@/src/data/chat-read-state";
 import { messageRowKey } from "@/src/data/session-history";
 import { BOT_BUBBLE_INSET, botExchange, botMessageSpace, botPlacements, botVoice, type BotPeer } from "@/src/data/bot-mode";
 import { CHAT_PAGE_THRESHOLD, CHAT_TAIL_LEAVE_THRESHOLD, CHAT_TAIL_THRESHOLD, chatTimelineSettledOffset } from "@/src/data/chat-scroll";
-import { isActiveTurnStatus, isTerminalTurnStatus } from "@/src/data/chat-stream";
+import { isActiveTurnStatus } from "@/src/data/chat-stream";
 import { timelineRows, timelineTargetKey, visibleTimelineMessages, type TimelineRow } from "@/src/data/chat-timeline-rows";
 import { compactionFromMessage } from "@/src/data/compaction";
 import { useAppSelector, useSessionStream } from "@/src/data/context";
@@ -315,7 +315,7 @@ export const NativeChatTimeline = forwardRef<NativeChatTimelineHandle, Props>(fu
             } else {
               const turnId = typeof message.meta?.turnId === "string" ? message.meta.turnId : null;
               const turn = turnId ? turnsById.get(turnId) ?? null : null;
-              const canFork = Boolean(turn && isTerminalTurnStatus(turn.status));
+              const canFork = Boolean(turn && canForkTurn(turn));
               const copied = copiedKey === row.key;
               const forking = forkingTurnId !== null && forkingTurnId === turnId;
               const images = replyImagePaths(message).map((path) => sandboxImages.get(path) ?? "").join("\n");

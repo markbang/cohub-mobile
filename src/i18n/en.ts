@@ -519,6 +519,7 @@ export const en = {
   "settings.activity.metric.success": "Success",
   "settings.activity.topModels": "Top models",
   "settings.activity.noUsage": "No model usage in this period.",
+  "settings.activity.ownKey": "Own key",
   "settings.activity.range.oneYear": "1Y",
   "settings.activity.range.days": "{days}D",
 

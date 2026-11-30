@@ -39,6 +39,7 @@ import { createSendFlight, interpolateSendBubbleRect, isSendBubbleMessage, measu
 import { motion } from "../src/motion.ts";
 import { getResourcePinState, invalidateResourcePinReads, isResourcePinned, setResourcePin } from "../src/data/resource-pins.ts";
 import { createOptimisticWrites } from "../src/data/optimistic-write.ts";
+import { canForkTurn } from "@neta-art/cohub";
 import { hasFinalAssistantForTurn, isActiveTurnStatus, isTerminalTurnStatus, liveStreamStatusFromPatch, pendingStreamForTurn, shouldShowLiveStream, streamRecoveryFromTail } from "../src/data/chat-stream.ts";
 import { fetchSessionLabels, fetchLabelSessionIds, formatLabelRef, toUserSessionLabels } from "../src/data/session-labels.ts";
 import { sessionAttribution, sessionInitiatorFilterKeys, sessionInitiatorOf } from "../src/data/session-initiator.ts";
@@ -4399,7 +4400,7 @@ const PEER_SPACE_ID = "5b0c2d4e-6f70-4a81-9b92-a3b4c5d6e7f8";
   const said = { id: "said", sequence: 1, status: "completed", executionKind: "note", sourceTurnId: "said", meta: { origin: BOT_SAY_ORIGIN } };
   const told = { id: "told", sequence: 1, status: "completed", executionKind: "note", sourceTurnId: "told", meta: { origin: { ...BOT_SAY_ORIGIN, spaceId: PEER_SPACE_ID } } };
   const typed = { id: "typed", sequence: 1, status: "completed", executionKind: "note", sourceTurnId: "typed", meta: { clientMessageId: "c1" } };
-  const row = (bot, turn, meta = {}, botLayout = null, botPeers = new Map()) => chromeNodes(compileRenderMessage({ ...liveRowScope, bot, botLayout, botPeers, spaceId: BOT_SAY_ORIGIN.spaceId, client: null, streamTurnId: null, replyAnchor: null, turnsBySequence: new Map([[1, [turn]]]), turnsById: new Map([[turn.id, turn]]), TurnProcess: "TurnProcess", LiveTurnProcess: "LiveTurnProcess", SentToList: "SentToList", SentFromLink: "SentFromLink", isActiveTurnStatus, isTerminalTurnStatus, lookupSession: () => null, openRelatedSession: () => {} })({ item: { id: `${turn.id}:user`, role: "user", text: turn.userText ?? "Deck checked.", content: [], meta: { turnSequence: 1, turnId: turn.id, ...turn.meta, ...meta } }, index: 0 }));
+  const row = (bot, turn, meta = {}, botLayout = null, botPeers = new Map()) => chromeNodes(compileRenderMessage({ ...liveRowScope, bot, botLayout, botPeers, spaceId: BOT_SAY_ORIGIN.spaceId, client: null, streamTurnId: null, replyAnchor: null, turnsBySequence: new Map([[1, [turn]]]), turnsById: new Map([[turn.id, turn]]), TurnProcess: "TurnProcess", LiveTurnProcess: "LiveTurnProcess", SentToList: "SentToList", SentFromLink: "SentFromLink", isActiveTurnStatus, canForkTurn, lookupSession: () => null, openRelatedSession: () => {} })({ item: { id: `${turn.id}:user`, role: "user", text: turn.userText ?? "Deck checked.", content: [], meta: { turnSequence: 1, turnId: turn.id, ...turn.meta, ...meta } }, index: 0 }));
   const bot = { name: "Cohub", avatarUrl: null };
   const botNote = row(bot, said).find((node) => node.type === "BotNoteBubble");
   assert.ok(botNote && !row(bot, said).some((node) => node.type === "MessageBubble" || node.type === "BotExchangeRow"), "a `say` note is the Bot's bubble");
@@ -5770,9 +5771,9 @@ assert.equal(canUseRuntimeHarness(claudeRuntime, "workbuddy"), false);
 assert.equal(canUseRuntimeHarness({ ...claudeRuntime, online: false }, "claude"), false);
 const harnessView = (status) => harnessOptions(status).map(({ harness, availability }) => `${harness}:${availability}`);
 const pickerRuntime = { kind: "local", online: true, capabilities: { harnesses: ["codex", "claude"], models: [] } };
-assert.deepEqual(harnessView(pickerRuntime), ["cohub:ready", "codex:ready", "claude:ready", "pi:missing", "workbuddy:missing", "cursor:missing"]);
+assert.deepEqual(harnessView(pickerRuntime), ["cohub:ready", "codex:ready", "claude:ready", "pi:missing", "workbuddy:missing", "cursor:missing", "antigravity:missing"]);
 // Cached capabilities of an offline Runtime are not connected harnesses.
-assert.deepEqual(harnessView({ ...pickerRuntime, online: false }), ["cohub:ready", "pi:offline", "codex:offline", "claude:offline", "workbuddy:offline", "cursor:offline"]);
+assert.deepEqual(harnessView({ ...pickerRuntime, online: false }), ["cohub:ready", "pi:offline", "codex:offline", "claude:offline", "workbuddy:offline", "cursor:offline", "antigravity:offline"]);
 
 assert.deepEqual(chatLinkNavigation("/", { sessionId: "s1", turn: null, turnId: null }), { kind: "push" });
 assert.deepEqual(chatLinkNavigation("/chat/s2", { sessionId: "s1", turn: null, turnId: null }), { kind: "push" }, "a link to another Chat drills in over the current one");
@@ -6467,7 +6468,7 @@ assert.equal(await relay.relayToBot(client, { spaceId: "bot", sessionId: "work",
     const messages = compileCallback(threadSource, { pendingNew: null, view, messagesInWindow, withTurnSequences, mergeDisplayMessages, messagesFromTurns, isOptimisticFollowup, isAssistantIntermediate: (message) => message.meta?.messageKind === "assistant_intermediate", hasRenderableMessage: () => true, queuedFollowupIds: new Set() })();
     const turnsById = new Map(view.turns.map((turn) => [turn.id, turn]));
     const turnsBySequence = new Map(view.turns.map((turn) => [turn.sequence, [turn]]));
-    const render = compileRenderMessage({ ...liveRowScope, bot: peer, botLayout: null, spaceId: BOT_SAY_ORIGIN.spaceId, messages, client: null, streamTurnId: null, replyAnchor: null, turnsById, turnsBySequence, TurnProcess: "TurnProcess", LiveTurnProcess: "LiveTurnProcess", SentToList: "SentToList", SentFromLink: "SentFromLink", isActiveTurnStatus, isTerminalTurnStatus, lookupSession: () => null, openRelatedSession: () => {} });
+    const render = compileRenderMessage({ ...liveRowScope, bot: peer, botLayout: null, spaceId: BOT_SAY_ORIGIN.spaceId, messages, client: null, streamTurnId: null, replyAnchor: null, turnsById, turnsBySequence, TurnProcess: "TurnProcess", LiveTurnProcess: "LiveTurnProcess", SentToList: "SentToList", SentFromLink: "SentFromLink", isActiveTurnStatus, canForkTurn, lookupSession: () => null, openRelatedSession: () => {} });
     const nativeWriter = compileCallback(botSaidSource, { bot: peer, turnsById, botMessageSpace });
     return messages.map((item, index) => [item.text, chromeNodes(render({ item, index })).some((node) => node.type === "BotNoteBubble"), nativeWriter(item) !== null]);
   };
