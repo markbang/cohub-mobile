@@ -19,6 +19,7 @@ import { AppIcon, ConnectionBanner, DataError, EmptyState, IconButton, ListEdgeL
 import { loadSessionSourcePreference, saveSessionSourcePreference, useSessionSourcePreference, type ChatsSource } from "@/src/data/session-filter-preference";
 import { useSourceSessions, type ChatsListFilter } from "@/src/data/use-source-sessions";
 import { useSyncQuery } from "@/src/data/query";
+import { useInboxSummary } from "@/src/data/use-inbox";
 import { uiSnapshots } from "@/src/config";
 import { useSpaceRealtime } from "@/src/data/use-space-realtime";
 import { SpaceRow } from "@/src/components/SpaceRow";
@@ -286,12 +287,15 @@ export default function ChatsScreen() {
   const newAction = botsView
     ? { label: t("bots.newBot"), icon: "plus" as const, disabled: !primaryBot, onPress: () => { if (primaryBot) void openBot(primaryBot.space.id, t("bots.newBot.prompt")); } }
     : { label: t("chats.action.newChat"), icon: "square-pen" as const, disabled: false, onPress: () => router.push("/new-chat") };
+  const inbox = useInboxSummary();
+  const inboxAction = { label: inbox.unread ? t("inbox.openUnread", { count: inbox.label }) : t("inbox.open"), onPress: () => router.push("/inbox") };
   const pullRefresh = useBrandRefresh({ refreshing: pullRefreshing, onRefresh: refreshOnPull });
   useNativeHeader({
     title: t("tabs.chats"),
     search: { query, onQueryChange: setQuery, placeholder: t("ui.search.placeholder") },
     // Leading to trailing: the prominent action takes the trailing edge, as on Android.
     items: [
+      { kind: "button", label: inboxAction.label, icon: inbox.unread ? "bell-badge" : "bell", onPress: inboxAction.onPress },
       { kind: "menu", label: t("chats.source.filter"), icon: archivedView ? "archive" : "filter", title: sourceLabel, active: listFilter !== "all" || botsView, actions: sourceActions },
       { kind: "button", label: newAction.label, icon: newAction.icon, prominent: true, disabled: newAction.disabled, onPress: newAction.onPress },
     ],
@@ -317,6 +321,7 @@ export default function ChatsScreen() {
     <Screen edgeToEdge blurTarget={blurTarget}>
       {nativeHeaders ? null : <EdgeHeader onLayout={onHeaderLayout} scrollY={scrollY} blurTarget={blurTarget} edgeRange={titleScroll.edge} hidden={search}>
       <LargeTitleBar title={t("tabs.chats")} scrollY={scrollY} hold={titleScroll.hold} actions={<>
+        <IconButton name="bell" badge={inbox.unread > 0} label={inboxAction.label} onPress={inboxAction.onPress} />
         <MenuAnchor ref={sourceButtonRef} open={sourceMenuOpen}>
           <IconButton name={archivedView ? "archive" : "filter"} label={`${t("chats.source.filter")}, ${sourceLabel}`} tone={listFilter !== "all" || botsView ? "active" : "default"} onPress={() => setSourceMenuOpen(true)} testID="chats-source-menu-button" />
         </MenuAnchor>

@@ -57,6 +57,7 @@ import { isActiveTurnStatus, isLiveStreamStatus, shouldShowLiveStream } from "@/
 import { liveReplyAnchor, MessageMeasurements, rowHeightMeasurement, thinkingBlocks } from "@/src/data/chat-rendering";
 import type { AttachmentDraft, ChatModelSelection } from "@/src/data/types";
 import { useColdResend } from "@/src/data/use-cold-resend";
+import { useInboxReadWhileViewing } from "@/src/data/use-inbox";
 import { mediaContextName, registerMediaAskTarget, sameMediaContext, type MediaAsk } from "@/src/data/media-ask";
 import { composerInsertion, isLargeComposerPaste } from "@/src/data/composer-paste";
 import { pastedTextAttachment } from "@/src/data/attachment-file";
@@ -332,6 +333,7 @@ function ChatContent({ sessionId: routeSessionId, draft = null, onCreated, initi
       recordDebugEvent("chat.screen.blur", { session: debugAlias("session", sessionId) });
     };
   }, [sessionId]));
+  useInboxReadWhileViewing(sessionId || null);
   useEffect(() => {
     const subscription = Dimensions.addEventListener("change", () => {
       sendGenerationRef.current += 1;

@@ -28,6 +28,7 @@ import { debugAlias, record as recordDebugEvent } from "@/src/data/debug-session
 import { markChatEntry, startChatEntry } from "@/src/data/chat-entry-trace";
 import { useSpaceList as useSpaceListQuery, useSpaceListOwner } from "@/src/data/use-space-list";
 import { createAppQueryClient, createScopeInvalidator } from "@/src/data/query";
+import { applyInboxChanged, isInboxChanged } from "@/src/data/inbox";
 import { applySpaceToSessionSummaries, listAllSpaces, personalSpaceActivity, type SpaceVisit } from "@/src/data/space-list";
 import { reconcileSessionHead } from "@/src/data/session-list-sync";
 import { emptyRunningSessions, loadRunningSessions, parseCachedRunningSessions, reconcileRunningSessions, runningSessionsForCache, type CachedRunningSessions } from "@/src/data/running-sessions";
@@ -2617,6 +2618,13 @@ export function AppProvider({
       },
     }).then((value) => value === true);
   }, [client, dispatch, userKey, stateRef]);
+
+  useEffect(() => {
+    if (!client) return;
+    return client.onUserEvent((event) => {
+      if (isInboxChanged(event)) applyInboxChanged(queryClient, event.payload);
+    });
+  }, [client, queryClient]);
 
   useEffect(() => {
     if (!client) return;

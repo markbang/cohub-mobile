@@ -237,6 +237,7 @@ function ControlsSection() {
           <IconButton name="plus" label="Add" tone="accent" onPress={NOOP} />
           <IconButton name="trash" label="Delete" tone="danger" onPress={NOOP} />
           <IconButton name="archive" label="Archive" disabled onPress={NOOP} />
+          <IconButton name="bell" label="Inbox, 3 unread" badge onPress={NOOP} />
         </View>
       </Block>
       <Block label="Selection">

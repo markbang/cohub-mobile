@@ -7,6 +7,7 @@ import ArrowDown from "lucide-react-native/icons/arrow-down";
 import ArrowUp from "lucide-react-native/icons/arrow-up";
 import Archive from "lucide-react-native/icons/archive";
 import Bell from "lucide-react-native/icons/bell";
+import BellDot from "lucide-react-native/icons/bell-dot";
 import BookOpen from "lucide-react-native/icons/book-open";
 import Brain from "lucide-react-native/icons/brain";
 import Bookmark from "lucide-react-native/icons/bookmark";
@@ -106,6 +107,7 @@ export const icons = {
   "arrow-down": ArrowDown,
   "arrow-up": ArrowUp,
   bell: Bell,
+  "bell-badge": BellDot,
   "book-open": BookOpen,
   brain: Brain,
   bookmark: Bookmark,

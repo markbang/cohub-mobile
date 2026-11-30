@@ -11,6 +11,7 @@ export const SF_SYMBOLS: Record<IconName, SFSymbol> = {
   "arrow-down": "arrow.down",
   "arrow-up": "arrow.up",
   bell: "bell",
+  "bell-badge": "bell.badge",
   "book-open": "book",
   brain: "brain",
   bookmark: "bookmark",

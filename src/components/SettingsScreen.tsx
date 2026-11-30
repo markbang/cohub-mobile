@@ -41,9 +41,10 @@ import {
 	type PushRegistrationResult,
 } from "@/src/platform/notifications";
 import { useAppTheme } from "@/src/theme";
-import { AppIcon, Avatar, DataError, EmptyState, Field, FIELD_INPUT_CLASS, IconButton, Loader, LoadingState, PrimaryButton, Screen, Segmented, SettingsGroup, StatusPill, TopBar, type IconName } from "@/src/ui";
+import { AppIcon, AppSwitch, Avatar, DataError, EmptyState, Field, FIELD_INPUT_CLASS, IconButton, Loader, LoadingState, PrimaryButton, Screen, Segmented, SettingsGroup, StatusPill, TopBar, type IconName } from "@/src/ui";
 import { SettingsRow } from "@/src/components/SettingsRow";
 import { GroupRow, GroupSeparator, GroupSlot, GroupTile } from "@/src/components/GroupRow";
+import { useNotificationPreferences } from "@/src/data/use-inbox";
 import { formatNumber, formatRelativeTime } from "@/src/utils";
 import { openWebLink } from "@/src/platform/browser";
 import { formatUsd } from "@/src/data/space-wallet";
@@ -424,6 +425,7 @@ function NotificationsSection({
 	const permissionDenied = result?.status === "unavailable" && result.reason === "permission-denied";
 	return (
 		<View className="pt-4">
+			<NotificationPreferencesGroups onNotice={onNotice} />
 			{/* The build note only explains an Android failure; it means nothing on iOS or once enabled. */}
 			<SettingsGroup footer={Platform.OS === "android" && result?.status === "unavailable" ? t("settings.notifications.androidNote") : undefined}>
 				<SettingsRow icon="bell" title={t("settings.notifications.row.title")} value={result?.message ?? t("settings.notifications.row.detail")}>
@@ -457,6 +459,41 @@ function NotificationsSection({
 			</SettingsGroup>
 		</View>
 	);
+}
+
+const NOTIFICATION_KIND_ROWS = [
+	{ kind: "mention", icon: "user", title: "settings.notifications.kind.mention", detail: "settings.notifications.kind.mention.detail" },
+	{ kind: "turn.finished", icon: "check-circle", title: "settings.notifications.kind.turnFinished", detail: "settings.notifications.kind.turnFinished.detail" },
+] as const;
+
+/** Which kinds reach the inbox, and email when the server sends it; push stays with the device rows below. */
+function NotificationPreferencesGroups({ onNotice }: { onNotice: (notice: { title: string; message: string }) => void }) {
+	const { t } = useTranslation();
+	const { preferences, config, error, loading, reload, update } = useNotificationPreferences();
+	if (loading) return <LoadingBlock />;
+	if (!preferences) return error ? <InlineError message={error.message || t("settings.notifications.preferences.error")} onRetry={() => void reload()} /> : null;
+	const channels = config?.email ? (["inbox", "email"] as const) : (["inbox"] as const);
+	const set = (kind: (typeof NOTIFICATION_KIND_ROWS)[number]["kind"], channel: (typeof channels)[number], value: boolean) => {
+		void update(kind, channel, value).catch((caught: unknown) => onNotice({
+			title: t("settings.notifications.preferences.saveFailed"),
+			message: caught instanceof Error ? caught.message : t("settings.notifications.preferences.saveFailed"),
+		}));
+	};
+	return <>
+		{channels.map((channel, index) => (
+			<SettingsGroup key={channel} label={t(`settings.notifications.channel.${channel}`)} footer={index === channels.length - 1 ? t("settings.notifications.kinds.footer") : undefined}>
+				{NOTIFICATION_KIND_ROWS.map((row, rowIndex) => (
+					<SettingsRow key={row.kind} icon={row.icon} title={t(row.title)} value={t(row.detail)} last={rowIndex === NOTIFICATION_KIND_ROWS.length - 1}>
+						<AppSwitch
+							accessibilityLabel={`${t(`settings.notifications.channel.${channel}`)}, ${t(row.title)}`}
+							value={preferences.kinds[row.kind][channel]}
+							onValueChange={(value) => set(row.kind, channel, value)}
+						/>
+					</SettingsRow>
+				))}
+			</SettingsGroup>
+		))}
+	</>;
 }
 
 function RulesSection() {

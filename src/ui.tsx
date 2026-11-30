@@ -116,14 +116,15 @@ export function Avatar({ name, uri, size = 40, online = false, round = false }: 
  * `filled` draws the glyph on a solid circle, for bar buttons over content. `accent` fills with the accent and is
  * kept for a screen's one primary action; `active` marks a control in a non-default state with an accent glyph only.
  */
-export function IconButton({ name, onPress, label, testID, size = 44, tone = "default", filled: filledProp, disabled = false, glyph, onPressIn, onPressOut, onTouchCancel }: { name: IconName; onPress: (event: GestureResponderEvent) => void; label: string; testID?: string; size?: number; tone?: "default" | "accent" | "active" | "danger"; filled?: boolean; disabled?: boolean; /** Replaces the drawn glyph, as for Android's back chevron. */ glyph?: ReactNode; onPressIn?: (event: GestureResponderEvent) => void; onPressOut?: (event: GestureResponderEvent) => void; onTouchCancel?: (event: GestureResponderEvent) => void }) {
+export function IconButton({ name, onPress, label, testID, size = 44, tone = "default", filled: filledProp, disabled = false, glyph, badge = false, onPressIn, onPressOut, onTouchCancel }: { name: IconName; onPress: (event: GestureResponderEvent) => void; label: string; testID?: string; size?: number; tone?: "default" | "accent" | "active" | "danger"; filled?: boolean; disabled?: boolean; /** Replaces the drawn glyph, as for Android's back chevron. */ glyph?: ReactNode; /** An accent dot on the glyph's corner for something new; `label` must say it in words. */ badge?: boolean; onPressIn?: (event: GestureResponderEvent) => void; onPressOut?: (event: GestureResponderEvent) => void; onTouchCancel?: (event: GestureResponderEvent) => void }) {
   const theme = useAppTheme();
   const bar = useContext(BarButtonContext);
   const filled = bar === "native" ? false : filledProp ?? (bar === "drawn" || bar === "system");
   // The visual circle can be smaller than 44, but the touch target never is.
   const target = Math.max(44, size);
   const iconTone: IconTone = filled && tone === "accent" ? "onAccent" : tone === "accent" || tone === "active" ? "accent" : tone === "danger" ? "danger" : filled || bar === "native" ? "fg" : "secondary";
-  const icon = glyph ?? <AppIcon name={name} size={filled ? bar === "system" ? SYSTEM_BAR_ICON_SIZE : FILLED_ICON_SIZE : Math.round(Math.min(size, 44) * 0.5)} tone={iconTone} strokeWidth={filled ? 2.1 : undefined} />;
+  const drawn = glyph ?? <AppIcon name={name} size={filled ? bar === "system" ? SYSTEM_BAR_ICON_SIZE : FILLED_ICON_SIZE : Math.round(Math.min(size, 44) * 0.5)} tone={iconTone} strokeWidth={filled ? 2.1 : undefined} />;
+  const icon = badge ? <View>{drawn}<View className="absolute -right-0.5 -top-0.5 size-2.5 rounded-full bg-accent" /></View> : drawn;
   const glass = useGlassPress(filled ? GLASS_BUTTON_SIZE : 0, theme.mode === "light");
   return (
     <Pressable

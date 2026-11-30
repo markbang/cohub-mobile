@@ -21,10 +21,11 @@ type ComposerSegment = { mention: boolean; markup: string; display: string };
 
 const TRIGGER_SCAN_LIMIT = 96;
 const SUGGESTION_LIMIT = 50;
-const MENTION_PATTERN = /@\[([^\]\n]+)\]\((cohub:\/\/(?:spaces|apps)\/[^\s)]+)\)/g;
+const MENTION_PATTERN = /@\[([^\]\n]+)\]\((cohub:\/\/(?:spaces|apps|users)\/[^\s)]+)\)/g;
 const BOUNDARY_CHARS = "\\s([{<:,;!?，。！？、；：";
 const BOUNDARY = new RegExp(`[${BOUNDARY_CHARS}]`);
 const UUID = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
+const USER_URI = new RegExp(`^cohub://users/${UUID}$`);
 const USERNAME = /^(?!-)(?!.*--)[a-z0-9-]{1,39}(?<!-)$/;
 const SLUG = /^[a-z0-9](?:[a-z0-9_-]{0,78}[a-z0-9])?$/;
 // Keep in sync with message-links.ts; both modules stay import-free for the workflow checks.
@@ -51,6 +52,7 @@ function appIdentity(username: string, spaceSlug: string, appSlug: string) {
 }
 
 function isMentionUri(uri: string) {
+  if (uri.startsWith("cohub://users/")) return USER_URI.test(uri);
   if (uri.startsWith("cohub://spaces/")) {
     const path = uri.slice("cohub://spaces/".length).split("/").map((part) => safeDecode(part).trim());
     return Boolean(path[0]) && (path.length === 1 || (path.length === 3 && path[1] === "sessions" && Boolean(path[2])));

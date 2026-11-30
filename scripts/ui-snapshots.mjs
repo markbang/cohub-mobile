@@ -205,6 +205,8 @@ export const TABLET_SCREENS = [
   { name: "split-chat-bot", ready: "Chief of staff", link: "cohub://debug/chat?fixture=bot" },
   { name: "split-space", link: "cohub://spaces", steps: [{ tapPoint: LEFT_FIRST_ROW }] },
   { name: "split-settings-page", ready: "Accent color", link: "cohub://appearance" },
+  // The inbox in the right pane, beside the Chats list and its bell.
+  { name: "split-inbox", ready: "Unread", link: "cohub://inbox" },
   { name: "split-new-chat", ready: "Appearance", link: "cohub://settings", fresh: true, steps: [{ chatsTab: true }, { tapOn: "New Chat" }] },
   // The empty composer in the right pane, the tablet's counterpart of chat-draft-empty.
   { name: "split-chat-draft-empty", ready: "Fix the Android sheet height", link: "cohub://debug/chat?fixture=conversation" },
@@ -846,7 +848,7 @@ function checkSplit(lines, platform, landscape = false) {
 
 // The account screens are seeded (src/data/fixtures), so none of these states may show: a failed read or an
 // empty list would mean the seed is missing something the screen needs.
-const ACCOUNT_SCREENS = new Set(["chats", "chats-snap", "chats-scrolled", "spaces", "spaces-scrolled", "activity", "activity-scrolled", "settings", "settings-scrolled", "chat-real", "chat-real-model", "split-chat-real", "split-chat-panel"]);
+const ACCOUNT_SCREENS = new Set(["chats", "chats-snap", "chats-scrolled", "spaces", "spaces-scrolled", "activity", "activity-scrolled", "settings", "settings-scrolled", "chat-real", "chat-real-model", "split-chat-real", "split-chat-panel", "split-inbox"]);
 const EMPTY_OR_ERROR_TEXT = "(.*are unavailable|.*Connection unavailable|.*Still connecting.*|.*No Chats yet|.*No Spaces yet|.*Could not .*|.*Unable to .*)";
 
 /** One Maestro run per theme: sign in if needed, then visit and capture each screen. */

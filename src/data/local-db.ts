@@ -121,6 +121,12 @@ async function initializeDatabase(): Promise<SQLiteDatabase> {
       updated_at INTEGER NOT NULL,
       PRIMARY KEY (user_key, draft_key)
     );
+    CREATE TABLE IF NOT EXISTS inbox_cache (
+      user_key TEXT NOT NULL,
+      scope TEXT NOT NULL,
+      payload TEXT NOT NULL,
+      PRIMARY KEY (user_key, scope)
+    );
     CREATE TABLE IF NOT EXISTS debug_sessions (
       session_id TEXT PRIMARY KEY NOT NULL,
       started_at TEXT NOT NULL,
@@ -543,6 +549,7 @@ export async function clearUserCache(userKey: string) {
     await db.runAsync("DELETE FROM bot_list_cache WHERE user_key = ?", userKey);
     await db.runAsync("DELETE FROM running_session_cache WHERE user_key = ?", userKey);
     await db.runAsync("DELETE FROM space_visits WHERE user_key = ?", userKey);
+    await db.runAsync("DELETE FROM inbox_cache WHERE user_key = ?", userKey);
   });
 }
 
@@ -627,4 +634,16 @@ export async function cacheStats(userKey: string): Promise<CacheStats> {
     userKey,
   );
   return row ?? { spaces: 0, sessions: 0, messages: 0, readStates: 0 };
+}
+
+/** The inbox's unread count and the first page of each filter, so the badge and the list paint before the reads return. */
+export async function loadInboxCache(userKey: string): Promise<Map<string, unknown>> {
+  const db = await database();
+  const rows = await db.getAllAsync<{ scope: string; payload: string }>("SELECT scope, payload FROM inbox_cache WHERE user_key = ?", userKey);
+  return new Map(rows.flatMap((row) => { const value = parse<unknown>(row.payload); return value === null ? [] : [[row.scope, value] as const]; }));
+}
+
+export async function saveInboxCache(userKey: string, scope: string, payload: unknown): Promise<void> {
+  const db = await database();
+  await db.runAsync("INSERT OR REPLACE INTO inbox_cache (user_key, scope, payload) VALUES (?, ?, ?)", userKey, scope, JSON.stringify(payload));
 }

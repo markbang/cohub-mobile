@@ -1,5 +1,5 @@
 import { Image } from "react-native";
-import type { BillingCreditStatus, BillingSubscriptionHistoryList, ModelCatalogEntry, ModelStatusResponse, PaletteOverviewResponse, SpaceRecord, UserActivityResponse, UserSessionListItem } from "@neta-art/cohub";
+import type { BillingCreditStatus, BillingSubscriptionHistoryList, InboxItem, ModelCatalogEntry, ModelStatusResponse, PaletteOverviewResponse, SpaceRecord, UserActivityResponse, UserSessionListItem } from "@neta-art/cohub";
 import { uiSnapshots } from "@/src/config";
 import type { SessionSeenState } from "@/src/data/chat-read-state";
 import type { SpaceSessionCount } from "@/src/data/space-session-counts";
@@ -7,6 +7,7 @@ import type { SessionView } from "@/src/data/types";
 import { FIXTURE_ACCOUNT } from "./account";
 import { FIXTURE_CREDITS, FIXTURE_SUBSCRIPTIONS, fixtureActivity } from "./activity";
 import { fixtureChats } from "./chats";
+import { fixtureInbox } from "./inbox";
 import { FIXTURE_MODEL_STATUS, FIXTURE_MODELS, fixtureChatView, previewChatView, REAL_CHAT_ID, STRIPES_CHAT_ID, stripesChatView } from "./session";
 import { FIXTURE_SPACE_SPECS, fixtureOverview, fixtureSpaces, fixtureSpaceSessionCounts } from "./spaces";
 
@@ -31,6 +32,7 @@ export type FixtureSeed = {
   credits: BillingCreditStatus;
   activity: UserActivityResponse;
   subscriptions: BillingSubscriptionHistoryList;
+  inbox: InboxItem[];
 };
 
 let seed: FixtureSeed | null = null;
@@ -68,5 +70,6 @@ function buildSeed(now: number): FixtureSeed {
     credits: FIXTURE_CREDITS,
     activity: fixtureActivity(now),
     subscriptions: FIXTURE_SUBSCRIPTIONS,
+    inbox: fixtureInbox(sessions, now),
   };
 }

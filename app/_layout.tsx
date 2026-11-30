@@ -339,6 +339,7 @@ function Navigation({ theme }: { theme: ReturnType<typeof useAppTheme> }) {
             <SplitStack.Screen name="licenses/index" options={{ title: t("route.licenses") }} />
             <SplitStack.Screen name="licenses/[name]" options={{ title: t("route.licenses") }} />
             <SplitStack.Screen name="trending" options={{ title: t("activity.trending") }} />
+            <SplitStack.Screen name="inbox" options={{ title: t("route.inbox") }} />
             <SplitStack.Screen name="debug/index" options={{ title: t("route.debug") }} />
             <SplitStack.Screen name="debug/chat-scroll" options={{ title: "Scroll Diagnostics" }} />
             <SplitStack.Screen name="debug/bubble-layout" options={{ title: "Bubble Layout" }} />

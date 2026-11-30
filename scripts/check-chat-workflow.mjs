@@ -80,6 +80,7 @@ import { imageThumbnailUrl, modelFormat } from "../src/data/media.ts";
 import { createRelatedSessionStore, sentBy, sentFrom, sentSessions } from "../src/data/related-sessions.ts";
 import { resolveSandboxImage, sandboxImageQuery } from "../src/data/sandbox-images.ts";
 import { COHUB_WEB_ORIGIN_SOURCE as MESSAGE_LINK_ORIGIN_SOURCE, messageMarkdownImages, resolveMessageLink, workspaceFilePath } from "../src/data/message-links.ts";
+import { applyInboxChanged, applyInboxRead, hasInboxUnreadFor, INBOX_SUMMARY_KEY, inboxCopy, inboxListKey, inboxTarget, inboxUnreadLabel, isInboxChanged, markInboxRead, upsertInboxItems } from "../src/data/inbox.ts";
 import { applyComposerDisplayEdit, COHUB_WEB_ORIGIN_SOURCE, draftMentions, extractSpaceMentions, mentionDisplayText, detectSpaceMentionTrigger, findCohubLinks, restoreDraftMentions, insertSpaceMention, replaceCohubLinks, selectSpaceMentionSuggestions, textMatchScore } from "../src/data/space-mentions.ts";
 import { androidUpdateApkUrl, selectYaotaAndroidUpdate, validateAndroidUpdateAsset, verifyAndroidUpdateIntegrity } from "../src/data/update-assets.ts";
 import { isSettingsSection, settingsMenu } from "../src/data/settings-navigation.ts";
@@ -831,7 +832,7 @@ for (const [tab, component, expectedRequests] of [
     useActivity: () => activityData, useBillingHistory: () => ({ data: null, loading: true, load: () => request("subscriptions") }),
     useAppTheme: () => ({ colors: {}, spacing: {} }),
     useRemoteSearch: () => ({ query: "", sessions: [], spaces: [] }), useSpaceSessionCounts: () => ({}),
-    useSourceSessions: () => ({ sessions: [], loading: false, loadingMore: false, error: null, hasMore: false, initialized: true, loadMore: () => {}, reload: () => {} }),
+    useInboxSummary: () => ({ unread: 0, label: "0" }), useSourceSessions: () => ({ sessions: [], loading: false, loadingMore: false, error: null, hasMore: false, initialized: true, loadMore: () => {}, reload: () => {} }),
     useSessionFilterPreference: () => ({ loaded: true, minutes: 30 }), loadSessionFilterMinutes: async () => 30,
     useSessionSourcePreference: () => ({ filter: "all", loaded: true, error: null }), saveSessionSourcePreference: async () => {}, loadSessionSourcePreference: async () => "all",
     useToast: () => () => {},
@@ -1821,7 +1822,7 @@ try {
     useEdgeChrome: () => ({ headerHeight: 0, onHeaderLayout: () => {}, onScroll: () => {} }), EdgeHeader: "EdgeHeader",
     ...appHooks(() => ({ state, sessionSeen: { baseline: null, entries: {} }, client: {}, connectionUnavailable: false, refreshHome: async () => {}, refreshChats: async () => {}, refreshSessionStatuses: async () => {}, loadMoreSessions: async () => {}, prefetchSession: () => {} })),
     useRemoteSearch: () => ({ query: "", sessions: [], spaces: [] }), useSpaceSessionCounts: () => ({}),
-    useSourceSessions: () => ({ sessions: [], loading: false, loadingMore: false, error: null, initialized: true, loadMore: () => {}, reload: () => {} }),
+    useInboxSummary: () => ({ unread: 0, label: "0" }), useSourceSessions: () => ({ sessions: [], loading: false, loadingMore: false, error: null, initialized: true, loadMore: () => {}, reload: () => {} }),
     useSessionSourcePreference: () => ({ filter: "all", error: null }), saveSessionSourcePreference: async () => {}, loadSessionSourcePreference: async () => "all",
     useToast: () => () => {}, normalizeSearchQuery, buildSessionForkTree, sessionListStatus, isSessionUnread, CHAT_SEARCH_TYPES: ["chat", "space"],
     Screen: "Screen", LegendList: "LegendList", DataError: "DataError", EmptyState: "EmptyState", LoadingRows: "LoadingRows", LoadingState: "LoadingState", ListEdgeLoader: "ListEdgeLoader",
@@ -1894,7 +1895,7 @@ try {
     useBots: () => ({ entries: [entry, pinned], loading: false, loadingIds: new Set(), error: null, openChat: async (spaceId) => ({ bot: "talk", pin: "pin-talk" })[spaceId] ?? "", refetch: async () => {} }),
     displaySpaceName: (space) => space.name ?? "",
     useRemoteSearch: () => ({ query: "", sessions: [], spaces: [] }), useSpaceSessionCounts: () => ({}),
-    useSourceSessions: () => ({ sessions: [], loading: false, loadingMore: false, error: null, initialized: true, loadMore: () => {}, reload: () => {} }),
+    useInboxSummary: () => ({ unread: 0, label: "0" }), useSourceSessions: () => ({ sessions: [], loading: false, loadingMore: false, error: null, initialized: true, loadMore: () => {}, reload: () => {} }),
     useSessionSourcePreference: () => ({ filter, error: null }), saveSessionSourcePreference: async () => {}, loadSessionSourcePreference: async () => filter,
     useToast: () => () => {}, normalizeSearchQuery, buildSessionForkTree, sessionListStatus, isSessionUnread, CHAT_SEARCH_TYPES: ["chat", "space"],
     Screen: "Screen", LegendList: "LegendList", DataError: "DataError", EmptyState: "EmptyState", LoadingRows: "LoadingRows", LoadingState: "LoadingState", ListEdgeLoader: "ListEdgeLoader",
@@ -6526,6 +6527,103 @@ assert.equal(await relay.relayToBot(client, { spaceId: "bot", sessionId: "work",
   assert.deepEqual([opened.turns.map((turn) => turn.sequence), opened.oldestCursor, opened.hasMoreOlder, opened.historyLoaded], [[1, 2, 3, 4], 1, false, true], "the new notes join the cached window");
   assert.deepEqual(opened.messages.map((message) => message.text), ["hi", "Hi, I'm here.", "Are you our new engineer?", said.userText, "typed meanwhile"], "a send made while the open reads keeps its bubble");
   assert.deepEqual(stored, [[1, 2, 3, 4]], "the joined window is what the next open restores");
+}
+
+// The inbox: realtime upserts, reads, optimistic marking against the server's count, and the copy rows show.
+{
+  const USER = "7d3c0000-0000-4000-8000-000000000001";
+  const item = (id, overrides = {}) => ({ id, kind: "mention", groupKey: `mention:${id}`, spaceId: "space", sessionId: "chat-a", turnId: null, actors: [{ userUuid: USER, username: "hana", displayName: "Hana Ito", avatarUrl: null }], payload: { spaceTitle: "Finance", sessionTitle: "Morning brief", preview: "Hi" }, createdAt: "2026-11-01T00:00:00.000Z", updatedAt: "2026-11-01T00:00:00.000Z", count: 1, revision: 1, readAt: null, ...overrides });
+  const page = (items) => ({ items, cursor: "next" });
+  const ids = (value) => value.items.map((entry) => entry.id);
+
+  const older = item("a", { updatedAt: "2026-11-01T00:00:00.000Z" });
+  const newer = item("b", { updatedAt: "2026-11-02T00:00:00.000Z" });
+  assert.deepEqual(ids(upsertInboxItems(page([older]), [newer], "all")), ["b", "a"], "an arriving item sorts by recency");
+  assert.equal(upsertInboxItems(page([older]), [newer], "all").cursor, "next", "an upsert keeps the paging cursor");
+  assert.equal(upsertInboxItems(page([item("a", { revision: 3 })]), [item("a", { revision: 2, payload: { ...older.payload, preview: "late" } })], "all").items[0].revision, 3, "a late event never undoes a newer revision");
+  assert.equal(upsertInboxItems(page([item("a", { readAt: "2026-11-03T00:00:00.000Z" })]), [item("a")], "all").items[0].readAt, "2026-11-03T00:00:00.000Z", "a replay of the same revision keeps a read applied meanwhile");
+  assert.deepEqual(ids(upsertInboxItems(page([older]), [item("a", { revision: 2, readAt: "2026-11-03T00:00:00.000Z" })], "unread")), [], "the Unread list drops an item read elsewhere");
+
+  const two = page([item("a"), item("b", { sessionId: "chat-b" })]);
+  assert.deepEqual(applyInboxRead(two, { ids: ["a"] }, "all", "R").cleared, ["a"], "a read by id clears that item");
+  assert.deepEqual(applyInboxRead(two, { sessionId: "chat-b" }, "all", "R").page.items.map((entry) => entry.readAt), [null, "R"], "a read by Chat marks that Chat's items");
+  assert.deepEqual(ids(applyInboxRead(two, { all: true }, "unread", "R").page), [], "the Unread list empties on a read of everything");
+  const updatedLater = page([item("a", { updatedAt: "2026-11-05T00:00:00.000Z" })]);
+  assert.deepEqual(applyInboxRead(updatedLater, { all: true }, "all", "2026-11-04T00:00:00.000Z", "2026-11-04T00:00:00.000Z").cleared, [], "a grouped item updated after the server's read stays unread");
+
+  assert.equal(isInboxChanged({ type: "inbox.changed", payload: { summary: { unread: 2 } } }), true);
+  assert.equal(isInboxChanged({ type: "inbox.changed", payload: {} }), false, "an event without a count is not applied");
+  assert.equal(isInboxChanged({ type: "notification.sent", payload: { summary: { unread: 2 } } }), false);
+
+  const cache = () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
+    queryClient.setQueryData(INBOX_SUMMARY_KEY, { unread: 2 });
+    queryClient.setQueryData(inboxListKey("all"), { items: [item("a"), item("b", { sessionId: "chat-b" })], cursor: null });
+    queryClient.setQueryData(inboxListKey("unread"), { items: [item("a"), item("b", { sessionId: "chat-b" })], cursor: null });
+    return queryClient;
+  };
+
+  const changed = cache();
+  applyInboxChanged(changed, { upserted: [item("c", { updatedAt: "2026-11-09T00:00:00.000Z" }), item("x", { kind: "future.kind" })], read: { ids: ["b"], readAt: "2026-11-10T00:00:00.000Z" }, summary: { unread: 2 } });
+  assert.deepEqual(ids(changed.getQueryData(inboxListKey("all"))), ["c", "b", "a"], "a kind this build cannot word is left out");
+  assert.deepEqual(ids(changed.getQueryData(inboxListKey("unread"))), ["c", "a"], "the event's read leaves the Unread list");
+  assert.deepEqual(changed.getQueryData(INBOX_SUMMARY_KEY), { unread: 2 }, "the event's count is the server's");
+
+  const deferred = () => { let resolve; const promise = new Promise((done) => { resolve = done; }); return { promise, resolve }; };
+  const answered = cache();
+  const marked = deferred();
+  const reads = [];
+  const client = { inbox: { markRead: (target) => { reads.push(target); return marked.promise; } } };
+  const pending = markInboxRead(client, answered, { ids: ["a"] });
+  assert.deepEqual(answered.getQueryData(INBOX_SUMMARY_KEY), { unread: 1 }, "a read lowers the count at once");
+  assert.equal(answered.getQueryData(inboxListKey("all")).items[0].readAt !== null, true, "a read marks the row at once");
+  marked.resolve({ changed: 1, summary: { unread: 4 } });
+  await pending;
+  assert.deepEqual(answered.getQueryData(INBOX_SUMMARY_KEY), { unread: 4 }, "the server's count replaces the estimate");
+
+  const overtaken = cache();
+  const slow = deferred();
+  const racing = markInboxRead({ inbox: { markRead: () => slow.promise } }, overtaken, { ids: ["a"] });
+  applyInboxChanged(overtaken, { summary: { unread: 7 } });
+  slow.resolve({ changed: 1, summary: { unread: 1 } });
+  await racing;
+  assert.deepEqual(overtaken.getQueryData(INBOX_SUMMARY_KEY), { unread: 7 }, "a read's answer never overwrites a newer realtime count");
+
+  const refused = cache();
+  await assert.rejects(markInboxRead({ inbox: { markRead: async () => { throw new Error("offline"); } } }, refused, { all: true }), /offline/, "a failed read reports its error");
+  assert.ok([INBOX_SUMMARY_KEY, inboxListKey("all"), inboxListKey("unread")].every((key) => refused.getQueryState(key).isInvalidated), "a failed read invalidates the inbox, so the next read undoes the optimistic one");
+
+  const idle = cache();
+  idle.setQueryData(INBOX_SUMMARY_KEY, { unread: 0 });
+  idle.setQueryData(inboxListKey("all"), { items: [], cursor: null });
+  idle.setQueryData(inboxListKey("unread"), { items: [], cursor: null });
+  const silent = [];
+  await markInboxRead({ inbox: { markRead: async (target) => { silent.push(target); return { changed: 0, summary: { unread: 0 } }; } } }, idle, { sessionId: "chat-a" });
+  assert.deepEqual(silent, [], "opening a Chat with nothing unread sends no read");
+
+  const viewing = cache();
+  assert.equal(hasInboxUnreadFor(viewing, "chat-b"), true, "a loaded unread item names the Chat");
+  viewing.setQueryData(INBOX_SUMMARY_KEY, { unread: 2 });
+  viewing.setQueryData(inboxListKey("all"), { items: [item("a")], cursor: null });
+  viewing.setQueryData(inboxListKey("unread"), { items: [item("a")], cursor: null });
+  assert.equal(hasInboxUnreadFor(viewing, "chat-z"), true, "an unread item no page shows could belong to any Chat");
+  viewing.setQueryData(INBOX_SUMMARY_KEY, { unread: 1 });
+  assert.equal(hasInboxUnreadFor(viewing, "chat-z"), false, "every unread item is loaded and none names this Chat");
+
+  const t = (key, params = {}) => `${key}${Object.keys(params).length ? JSON.stringify(params) : ""}`;
+  const mention = inboxCopy(item("m", { payload: { spaceTitle: "Finance", sessionTitle: `Ask @[Hana Ito](cohub://users/${USER})`, preview: `@[Alex](cohub://users/${USER}) **check** this` } }), t);
+  assert.deepEqual(mention, { title: `inbox.mentionedIn{"actor":"Hana Ito","where":"Ask @Hana Ito"}`, body: "@Alex check this" }, "people mentions read as @Name in the title and preview");
+  assert.equal(inboxCopy(item("f", { kind: "turn.finished", actors: [], payload: { spaceTitle: null, sessionTitle: null, preview: null, status: "failed", durationMs: null, stepCount: null } }), t).title, `inbox.turnFailed{"subject":"inbox.yourTask"}`, "a failed task without a title still says what failed");
+  assert.equal(inboxCopy(item("u", { kind: "future.kind" }), t), null, "a kind this build cannot word has no copy");
+  assert.deepEqual(inboxTarget({ spaceId: "space", sessionId: "chat-a" }), { kind: "chat", sessionId: "chat-a", spaceId: "space" });
+  assert.deepEqual(inboxTarget({ spaceId: "space", sessionId: null }), { kind: "space", spaceId: "space" });
+  assert.equal(inboxTarget({ spaceId: null, sessionId: null }), null);
+  assert.equal(inboxUnreadLabel(120, 99), "99+");
+  assert.equal(mentionDisplayText(`Thanks @[Hana Ito](cohub://users/${USER})!`), "Thanks @Hana Ito!", "a people mention collapses to @Name");
+  assert.equal(mentionDisplayText("@[Hana](cohub://users/not-a-uuid)"), "@[Hana](cohub://users/not-a-uuid)", "a malformed people mention stays as written");
+
+  const chatSource = readFileSync(new URL("../app/chat/[sessionId].tsx", import.meta.url), "utf8");
+  assert.ok(chatSource.includes("useInboxReadWhileViewing(sessionId"), "the Chat screen reads its inbox items while it is on screen");
 }
 
 console.log("Chat workflow checks passed");
