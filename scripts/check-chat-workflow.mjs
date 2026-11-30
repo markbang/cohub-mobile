@@ -32,6 +32,7 @@ import { BUBBLE_META_GAP, bubbleTextLines, getBubbleMaxWidth, getBubbleMetaLayou
 import { getComposerMenuLayout } from "../src/ui/composer-menu-layout.ts";
 import { isUsableKeyboardFrame, keyboardOverlap } from "../src/ui/keyboard-frame.ts";
 import { getAnchoredMenuLayout } from "../src/ui/anchored-menu-layout.ts";
+import { collapsedTitlePlacement } from "../src/ui/large-title-layout.ts";
 import { createNewChatDraft } from "../src/data/new-chat-draft.ts";
 import { BOT_BUBBLE_INSET, BOT_TIME_GAP_MS, BOT_TURN_GAP, botContextWindow, botContextWindowFrom, botDirectory, botEntries, botExchange, botExchangeText, botMessageSpace, botModelFrom, botNoteSpace, botPlacements, botVoice, isBotSpace, latestBotNote, pinnedBotEntries, PRIMARY_BOT_SLUG, relayContent, turnModelSelection } from "../src/data/bot-mode.ts";
 import { firstCatalogModel } from "../src/model-catalog.ts";
@@ -6624,6 +6625,19 @@ assert.equal(await relay.relayToBot(client, { spaceId: "bot", sessionId: "work",
 
   const chatSource = readFileSync(new URL("../app/chat/[sessionId].tsx", import.meta.url), "utf8");
   assert.ok(chatSource.includes("useInboxReadWhileViewing(sessionId"), "the Chat screen reads its inbox items while it is on screen");
+}
+
+// The collapsed Large Title on Android's drawn bar never runs under its trailing buttons (402 pt phone, 44 pt buttons 12 apart).
+{
+  const twoButtons = 44 * 2 + 12;
+  const threeButtons = 44 * 3 + 12 * 2;
+  assert.deepEqual(collapsedTitlePlacement(402, twoButtons, 50), { left: 176, room: 258 }, "a title that clears the buttons stays centered");
+  const crowded = collapsedTitlePlacement(402, threeButtons, 50);
+  assert.equal(crowded.left + 50 <= 402 - 16 - threeButtons - 12, true, "a centered title that would reach the buttons moves left of them");
+  assert.equal(crowded.left, 168, "it moves only as far as it must");
+  assert.deepEqual(collapsedTitlePlacement(402, threeButtons, 400), { left: 16, room: 202 }, "a title too long for the room starts at the leading inset and truncates");
+  assert.deepEqual(collapsedTitlePlacement(402, 0, 50), { left: 176, room: 370 }, "without buttons the title is centered");
+  assert.equal(collapsedTitlePlacement(0, threeButtons, 0).room, 0, "before the bar is measured the title has no room");
 }
 
 console.log("Chat workflow checks passed");

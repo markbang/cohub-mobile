@@ -9,6 +9,7 @@ import { usePredictiveBackBlock } from "@/src/platform/predictive-back";
 import { edgeChrome } from "@/src/theme";
 import { SearchField } from "@/src/ui";
 import { BarButtonContext } from "@/src/ui/bar-button-context";
+import { collapsedTitlePlacement } from "@/src/ui/large-title-layout";
 import { useDesktopSplit, useScreenVisible } from "@/src/ui/pane";
 import { useMinimizeTabBarOnScroll } from "@/src/ui/tab-bar-minimize";
 
@@ -64,17 +65,23 @@ export function LargeTitleBar({ title, actions, scrollY, hold = 0 }: { title: st
     const progress = swap.get();
     return { opacity: Math.pow(progress, 2.5), transform: [{ translateY: (1 - progress) * TITLE_RISE }] };
   });
+  const [barWidth, setBarWidth] = useState(0);
+  const [actionsWidth, setActionsWidth] = useState(0);
+  const [titleWidth, setTitleWidth] = useState(0);
+  const { left: titleLeft, room: titleRoom } = collapsedTitlePlacement(barWidth, actions ? actionsWidth : 0, titleWidth);
   // The desktop layout keeps the title on the actions' row, so the list starts higher and nothing swaps on scroll.
   if (inline) return <View className="flex-row items-center gap-3 px-4 pb-1" style={{ minHeight: edgeChrome.headerMinHeight, paddingTop: INLINE_BAR_TOP }}>
     <Text accessibilityRole="header" numberOfLines={1} className="min-w-0 flex-1 text-display font-bold text-fg">{title}</Text>
     {actions ? <BarButtonContext.Provider value="system">{actions}</BarButtonContext.Provider> : null}
   </View>;
-  return <View className="flex-row items-center justify-end gap-3 px-4" style={{ minHeight: edgeChrome.headerMinHeight }}>
+  return <View className="flex-row items-center justify-end px-4" style={{ minHeight: edgeChrome.headerMinHeight }} onLayout={(event) => setBarWidth(event.nativeEvent.layout.width)}>
     {/* The Large Title is the header for screen readers; this copy only shows it while collapsed. */}
-    <Animated.View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants" className="absolute inset-x-0 inset-y-0 items-center justify-center" style={titleStyle}>
-      <Text numberOfLines={1} className="text-headline font-semibold text-fg">{title}</Text>
+    <Animated.View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants" className="absolute inset-y-0 justify-center" style={[titleStyle, { left: titleLeft, maxWidth: titleRoom }]}>
+      <Text numberOfLines={1} className="text-headline font-semibold text-fg" onLayout={(event) => setTitleWidth(event.nativeEvent.layout.width)}>{title}</Text>
     </Animated.View>
-    {actions ? <BarButtonContext.Provider value="system">{actions}</BarButtonContext.Provider> : null}
+    {actions ? <View className="flex-row items-center gap-3" onLayout={(event) => setActionsWidth(event.nativeEvent.layout.width)}>
+      <BarButtonContext.Provider value="system">{actions}</BarButtonContext.Provider>
+    </View> : null}
   </View>;
 }
 
