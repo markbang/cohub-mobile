@@ -2,10 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import { AppState as NativeAppState, Platform, Pressable, Text, View } from "react-native";
 import Animated, { Easing, ReduceMotion, withTiming } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { AdaptiveSheet } from "@/src/components/AdaptiveSheet";
+import { AdaptiveSheet, type SheetOrigin } from "@/src/components/AdaptiveSheet";
 import { ReleaseNotes } from "@/src/components/ReleaseNotes";
 import { useTranslation } from "@/src/i18n";
 import { curves, motion } from "@/src/motion";
+import { useAppTheme } from "@/src/theme";
 import { AppIcon, Loader, PrimaryButton } from "@/src/ui";
 import { openWebLink } from "@/src/platform/browser";
 import {
@@ -48,6 +49,10 @@ export function AppUpdateBanner() {
   const [release, setRelease] = useState<AppRelease | null>(null);
   const [snoozedVersion, setSnoozedVersion] = useState<string | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
+  // Set when the reader opens the details from the banner, which then unfolds into them.
+  const [origin, setOrigin] = useState<SheetOrigin | null>(null);
+  const bannerRef = useRef<View>(null);
+  const theme = useAppTheme();
   const presentedVersion = useRef<string | null>(null);
 
   useEffect(() => {
@@ -62,6 +67,7 @@ export function AppUpdateBanner() {
         setSnoozedVersion(snoozed && latest ? latest.version : null);
         if (latest && !snoozed && presentedVersion.current !== latest.version) {
           presentedVersion.current = latest.version;
+          setOrigin(null);
           setDetailsOpen(true);
         }
         setRelease((current) => {
@@ -95,6 +101,19 @@ export function AppUpdateBanner() {
 
   if (Platform.OS !== "android" || !release || release.version === snoozedVersion) return null;
 
+  const openFromBanner = () => {
+    const banner = bannerRef.current;
+    if (!banner) {
+      setOrigin(null);
+      setDetailsOpen(true);
+      return;
+    }
+    banner.measureInWindow((x, y, width, height) => {
+      setOrigin(width > 0 && height > 0 ? { x, y, width, height, radius: theme.radius.md } : null);
+      setDetailsOpen(true);
+    });
+  };
+
   const dismiss = () => {
     void snoozeAppUpdate(release.version).catch(() => undefined);
     setSnoozedVersion(release.version);
@@ -106,10 +125,10 @@ export function AppUpdateBanner() {
     <>
       <Animated.View entering={bannerEntering} exiting={bannerExiting} pointerEvents="box-none" className="absolute left-3 right-3 z-100 items-center" style={{ top: insets.top + 8 }}>
         <Pressable
+          ref={bannerRef}
           accessibilityRole="button"
           accessibilityLabel={t("update.banner.accessibility", { version: release.version })}
-          onPress={() => setDetailsOpen(true)}
-         
+          onPress={openFromBanner}
           className="min-h-14 w-full max-w-130 flex-row items-center gap-3 rounded-md bg-surface px-3 shadow-float active:bg-surface-pressed"
           style={{ borderCurve: "continuous" }}
         >
@@ -128,6 +147,7 @@ export function AppUpdateBanner() {
         key={`banner-${release.version}`}
         release={release}
         visible={detailsOpen}
+        origin={origin}
         onClose={() => setDetailsOpen(false)}
         onLater={dismiss}
       />
@@ -138,11 +158,13 @@ export function AppUpdateBanner() {
 export function AppUpdateDetailsSheet({
   release,
   visible,
+  origin,
   onClose,
   onLater,
 }: {
   release: AppRelease;
   visible: boolean;
+  origin?: SheetOrigin | null;
   onClose: () => void;
   onLater?: () => void;
 }) {
@@ -190,6 +212,7 @@ export function AppUpdateDetailsSheet({
       title={t("update.sheet.title")}
       subtitle={t("update.sheet.subtitle", { version: release.version })}
       onClose={onClose}
+      origin={origin}
       dismissible={!opening}
       scrollable
       footer={

@@ -55,8 +55,17 @@ export type AdaptiveSheetProps = {
    * mounted and drive it through `visible`.
    */
   detent?: "fit" | "large";
+  /**
+   * The window frame of the control the sheet expands from, on an Android phone (iOS presents its system sheet).
+   * A page sheet opened from it unfolds out of that frame, and a close from its buttons folds it back in; a drag
+   * still slides it away. The owner leaves the control in place: the unfolding surface covers it throughout.
+   */
+  origin?: SheetOrigin | null;
   testID?: string;
 };
+
+export type SheetOrigin = { x: number; y: number; width: number; height: number; radius: number };
+type Frame = { x: number; y: number; width: number; height: number };
 
 export type { SheetConfirm } from "@/src/components/SheetConfirmButton";
 
@@ -73,6 +82,7 @@ export function AdaptiveSheet({
   fullHeight = false,
   confirm,
   detent = "large",
+  origin = null,
   testID,
 }: AdaptiveSheetProps) {
   const theme = useAppTheme();
@@ -91,6 +101,8 @@ export function AdaptiveSheet({
   const dragContext = useSharedValue(0);
   const revealDistance = useSharedValue(hiddenOffset);
   const panelHeight = useSharedValue(0);
+  const panelFrame = useSharedValue<Frame>({ x: 0, y: 0, width: 0, height: 0 });
+  const closing = useSharedValue(false);
   const [keyboardHeight, setKeyboardHeight] = useState(0);
   // The modal outlives `visible` until the close animation lands.
   const [presented, setPresented] = useState(visible);
@@ -164,6 +176,7 @@ export function AdaptiveSheet({
 
   useEffect(() => {
     cancelAnimation(progress);
+    closing.set(!visible);
 
     if (!visible) {
       // dragY stays put: a sheet dragged off screen remains there while the scrim fades.
@@ -181,16 +194,31 @@ export function AdaptiveSheet({
     });
 
     return () => cancelAnimationFrame(frame);
-  }, [dragContext, dragY, progress, visible]);
+  }, [closing, dragContext, dragY, progress, visible]);
 
   const backdropStyle = useAnimatedStyle(() => ({
     opacity: progress.get() * scrimOpacity,
   }));
-  const compactPanelStyle = useAnimatedStyle(() => ({
-    // A sheet slides rather than fades; the brief fade only hides the first frame below the screen edge.
-    opacity: interpolate(progress.get(), [0, 0.25], [0, 1], Extrapolation.CLAMP),
-    transform: [{ translateY: (1 - progress.get()) * revealDistance.get() + dragY.get() }],
-  }));
+  // Only a page sheet clear of the keyboard unfolds from its origin; its frame then is the whole page.
+  const morph = origin && compact && page && keyboardHeight === 0 ? origin : null;
+  const compactPanelStyle = useAnimatedStyle(() => {
+    // Unfolding, the sheet stays put over the growing surface: its contents arrive past halfway and leave early.
+    if (morph) return {
+      opacity: interpolate(progress.get(), closing.get() ? [0.7, 1] : [0.45, 0.8], [0, 1], Extrapolation.CLAMP),
+      transform: [{ translateY: dragY.get() }],
+    };
+    return {
+      // A sheet slides rather than fades; the brief fade only hides the first frame below the screen edge.
+      opacity: interpolate(progress.get(), [0, 0.25], [0, 1], Extrapolation.CLAMP),
+      transform: [{ translateY: (1 - progress.get()) * revealDistance.get() + dragY.get() }],
+    };
+  });
+  // The surface the origin unfolds into; out of flow and childless, so its frame animates without a layout pass.
+  const morphStyle = useAnimatedStyle(() => {
+    if (!morph) return {};
+    const frame = sheetMorphFrame(morph, panelFrame.get(), progress.get());
+    return { ...frame, top: frame.top + dragY.get() };
+  });
   const desktopPanelStyle = useAnimatedStyle(() => ({
     opacity: progress.get(),
     transform: [{ translateY: (1 - progress.get()) * 14 }, { scale: 0.98 + progress.get() * 0.02 }],
@@ -257,6 +285,7 @@ export function AdaptiveSheet({
         <Reanimated.View className="absolute inset-0" style={[SCRIM, backdropStyle]} exiting={visible ? backdropExiting : undefined}>
           <Pressable accessible={false} aria-hidden tabIndex={-1} className="absolute inset-0" onPress={requestClose} />
         </Reanimated.View>
+        {morph ? <Reanimated.View pointerEvents="none" className="absolute bg-surface" style={[{ borderCurve: "continuous" }, morphStyle]} /> : null}
         {/* Sheets follow keyboardHeight alone; RN's KeyboardAvoidingView reacts only on keyboardDidShow and would
             move them a second time. */}
         <View
@@ -266,7 +295,11 @@ export function AdaptiveSheet({
         >
           <Reanimated.View
             collapsable={false}
-            onLayout={(event) => panelHeight.set(event.nativeEvent.layout.height)}
+            onLayout={(event) => {
+              const { x, y, width: panelWidth, height: laidOutHeight } = event.nativeEvent.layout;
+              panelHeight.set(laidOutHeight);
+              panelFrame.set({ x, y, width: panelWidth, height: laidOutHeight });
+            }}
             exiting={visible ? panelExiting : undefined}
             accessibilityViewIsModal
             role="dialog"
@@ -329,6 +362,27 @@ export function AdaptiveSheet({
       </GlassBackdrop>
     </Modal>
   );
+}
+
+/**
+ * The unfolding surface at `progress` (0 at the origin, 1 at the page sheet): its frame and corners run from the
+ * origin's to the page panel's. The panel's frame is relative to the modal, which covers the window.
+ */
+export function sheetMorphFrame(origin: SheetOrigin, panel: Frame, progress: number) {
+  "worklet";
+  const mix = (from: number, to: number) => from + (to - from) * progress;
+  const top = mix(origin.radius, PAGE_PANEL.borderTopLeftRadius);
+  const bottom = mix(origin.radius, PAGE_PANEL_BOTTOM.borderBottomLeftRadius);
+  return {
+    left: mix(origin.x, panel.x),
+    top: mix(origin.y, panel.y),
+    width: mix(origin.width, panel.width),
+    height: mix(origin.height, panel.height),
+    borderTopLeftRadius: top,
+    borderTopRightRadius: top,
+    borderBottomLeftRadius: bottom,
+    borderBottomRightRadius: bottom,
+  };
 }
 
 /** Compact sheets drag from their top: the grabber and the header. */

@@ -12,7 +12,8 @@ export const motion = {
 /**
  * Continuity: what the user touched or is watching becomes its next state instead of leaving and coming back.
  * The image viewer grows out of the tapped thumbnail and shrinks back into it; list rows slide to new places,
- * fade where they stand when they leave, and fade in when they arrive; Android's search field rises into the bar.
+ * fade where they stand when they leave, and fade in when they arrive; Android's search field rises into the bar;
+ * a folder's contents enter from the side the user moved toward.
  */
 export const continuity = {
   imageOpen: motion.glide,
@@ -23,6 +24,7 @@ export const continuity = {
   rowLeave: motion.fadeOut,
   rowEnter: motion.fade,
   search: motion.settle,
+  folder: motion.settle,
   /** A disclosure's chevron turning to its new direction as the disclosure opens or closes. */
   disclosureTurn: motion.settle,
   /** An opened disclosure's contents fading in under its summary. */
@@ -51,6 +53,11 @@ export const springs = {
   sheetPresent: { mass: 1, stiffness: 700, damping: 65 },
   /** A selection capsule sliding between tabs or segments. */
   indicator: { duration: 380, dampingRatio: 0.82 },
+  /**
+   * A filter chip's capsule sliding between chips of different widths: the edge facing the move leads on
+   * `indicator` and the far edge follows, so the capsule stretches on the way and settles to the new chip.
+   */
+  indicatorTrail: { duration: 480, dampingRatio: 0.9 },
   pressIn: { duration: 140, dampingRatio: 1 },
   /** Cards are pressed tens of times a day, so the release settles with only a trace of overshoot. */
   pressOut: { duration: 320, dampingRatio: 0.86 },

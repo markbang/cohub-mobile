@@ -7,7 +7,7 @@ import { AdaptiveSheet } from "@/src/components/AdaptiveSheet";
 import { AnchoredActionMenu } from "@/src/components/AnchoredActionMenu";
 import { MenuAnchor, MenuPresence } from "@/src/ui/MorphMenuSurface";
 import type { NativeMenuAction } from "@/src/components/NativeMenu";
-import { FilterChip } from "@/src/components/FilterChip";
+import { FilterChip, FilterChipGroup } from "@/src/components/FilterChip";
 import { useFloatingTabBarInset } from "@/src/components/FloatingTabBar";
 import { DeviceFolderBrowser, useDeviceFolderBrowser } from "@/src/components/DeviceFolderBrowser";
 import { DeviceSpaceRow } from "@/src/components/DeviceSpaceRow";
@@ -344,10 +344,10 @@ export default function SpacesScreen() {
       </View>
       {deviceRuntimeSupported ? <>
         <Text className="mt-4 text-caption font-semibold text-fg-muted">{t("spaces.create.location")}</Text>
-        <View accessibilityRole="tablist" className="-ml-3 flex-row">
+        <FilterChipGroup className="-ml-3 flex-row">
           <FilterChip label={t("spaces.create.location.cloud")} icon="cloud" selected={!onDevice} onPress={() => setPlacement("cloud")} />
           <FilterChip label={t("deviceRuntime.thisDevice")} icon="smartphone" selected={onDevice} onPress={() => setPlacement("device")} />
-        </View>
+        </FilterChipGroup>
         {onDevice ? <>
           <Text className="text-caption text-fg-muted">{t("spaces.create.location.deviceHint")}</Text>
           <Text className="mt-4 text-caption font-semibold text-fg-muted">{t("spaces.create.folder")}</Text>

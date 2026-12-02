@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ScrollView, Text, View } from "react-native";
 import { AdaptiveSheet } from "@/src/components/AdaptiveSheet";
-import { FilterChip } from "@/src/components/FilterChip";
+import { FilterChip, FilterChipGroup } from "@/src/components/FilterChip";
 import { SettingsRow } from "@/src/components/SettingsRow";
 import type { DeviceFolderListing } from "@/src/data/device-runtime";
 import { useTranslation } from "@/src/i18n";
@@ -60,8 +60,10 @@ export function DeviceFolderBrowser({ browser }: { browser: DeviceFolderBrowserS
   const activeVolume = listing?.volumes.find((volume) => listing.path === volume.path || listing.path.startsWith(`${volume.path}/`))?.path;
 
   return <View className="min-h-60">
-    {listing && listing.volumes.length > 1 ? <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ columnGap: theme.spacing.xs }}>
-      {listing.volumes.map((volume) => <FilterChip key={volume.path} label={volume.label} icon="database" selected={activeVolume === volume.path} onPress={() => void load(volume.path)} />)}
+    {listing && listing.volumes.length > 1 ? <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+      <FilterChipGroup className="flex-row" style={{ columnGap: theme.spacing.xs }}>
+        {listing.volumes.map((volume) => <FilterChip key={volume.path} label={volume.label} icon="database" selected={activeVolume === volume.path} onPress={() => void load(volume.path)} />)}
+      </FilterChipGroup>
     </ScrollView> : null}
     {listing ? <View className="flex-row items-center gap-2 py-2">
       <Text selectable className="text-body font-semibold text-fg shrink">{listing.label}</Text>

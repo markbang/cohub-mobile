@@ -7,7 +7,7 @@ import { useSharedValue } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AdaptiveSheet } from "@/src/components/AdaptiveSheet";
 import { AnchoredActionMenu } from "@/src/components/AnchoredActionMenu";
-import { FilterChip } from "@/src/components/FilterChip";
+import { FilterChip, FilterChipGroup } from "@/src/components/FilterChip";
 import { GroupAddRow, GroupRow, GroupTile } from "@/src/components/GroupRow";
 import { NativeMenuButton, nativeMenus, type NativeMenuSection } from "@/src/components/NativeMenu";
 import { SettingsRow } from "@/src/components/SettingsRow";
@@ -243,11 +243,11 @@ function ControlsSection() {
       <Block label="Selection">
         <Segmented options={segments} value={segment} onChange={setSegment} />
         <Segmented options={segments.slice(0, 2)} value={segment === "shared" ? "all" : segment} onChange={setSegment} />
-        <View className="flex-row flex-wrap gap-1">
+        <FilterChipGroup className="flex-row gap-1">
           {["Recent", "Pinned", "Archived"].map((label, index) => (
             <FilterChip key={label} label={label} suffix={index === 0 ? "3" : undefined} selected={chip === index} onPress={() => setChip(index)} />
           ))}
-        </View>
+        </FilterChipGroup>
         <View className="flex-row items-center gap-4">
           <AppSwitch value={on} onValueChange={setOn} accessibilityLabel="Switch on" />
           <AppSwitch value={!on} onValueChange={(next) => setOn(!next)} accessibilityLabel="Switch off" />

@@ -1215,7 +1215,7 @@ for (const [tab, component, expectedRequests] of [
 
 // Tap targets remain usable with large text, and empty-state actions have visible labels.
 {
-  const chip = loadChromeComponent("../src/components/FilterChip.tsx", "FilterChip", formScope)({ label: "Long filter label", selected: false, onPress() {} });
+  const chip = loadChromeComponent("../src/components/FilterChip.tsx", "StandaloneChip", formScope)({ label: "Long filter label", selected: false, onPress() {} });
   assert.ok(classes(chip).has("min-h-12") && classes(chip).has("min-w-12"), "chips keep a 48pt touch target");
   assert.equal([...classes(chip)].some((name) => /^h-/.test(name)), false, "fixed height cannot clip enlarged text");
   let pressed = 0;
@@ -1227,7 +1227,7 @@ for (const [tab, component, expectedRequests] of [
 
 // Filters are compact capsules inside full-sized touch targets; theme colors come from tokens.
 {
-  const renderChip = loadChromeComponent("../src/components/FilterChip.tsx", "FilterChip", formScope);
+  const renderChip = loadChromeComponent("../src/components/FilterChip.tsx", "StandaloneChip", formScope);
   for (const selected of [false, true]) {
     let taps = 0;
     const chip = renderChip({ label: "Completed", selected, onPress: () => { taps++; } });
@@ -1243,6 +1243,29 @@ for (const [tab, component, expectedRequests] of [
     assert.ok(classes(chip.props.children[0]({ pressed: true })).has(selected ? "bg-accent-pressed" : "bg-surface-pressed"));
     chip.props.onPress();
     assert.equal(taps, 1);
+  }
+}
+
+// In a group, one capsule slides between chips: a chip draws its own capsule only until the group has placed it,
+// and the accent label laid over the plain one stays out of the accessibility tree.
+{
+  const renderGrouped = loadChromeComponent("../src/components/FilterChip.tsx", "GroupedChip", {
+    ...formScope, Animated: { View: "Animated.View" }, ChipContent: "ChipContent",
+    useId: () => "chip", useRef: (current) => ({ current }), useLayoutEffect() {}, useEffect() {},
+    useDerivedValue: (compute) => ({ get: compute }), useAnimatedStyle: (style) => style(),
+  });
+  const edges = { left: { get: () => 0 }, right: { get: () => 0 }, update() {} };
+  for (const selected of [false, true]) {
+    const unplaced = renderGrouped({ label: "Agent", selected, onPress() {}, group: { ...edges, rects: new Map() } });
+    assert.equal(unplaced.props.accessibilityRole, "tab");
+    assert.equal(unplaced.props.accessibilityState.selected, selected);
+    assert.ok(classes(unplaced).has("min-h-12") && classes(unplaced).has("min-w-12"), "grouped chips keep a 48pt touch target");
+    assert.ok(classes(unplaced.props.children[0]({ pressed: false })).has(selected ? "bg-accent" : "bg-surface"), "an unmeasured chip draws its own capsule");
+    const placed = renderGrouped({ label: "Agent", selected, onPress() {}, group: { ...edges, rects: new Map([["chip", { x: 0, y: 6, width: 80, height: 36 }]]) } });
+    const surface = placed.props.children[0]({ pressed: false });
+    assert.equal([...classes(surface)].some((name) => name.startsWith("bg-")), false, "a placed chip leaves its capsule to the group");
+    const accent = chromeNodes(surface).find((node) => node.props?.accessibilityElementsHidden);
+    assert.equal(accent?.props.importantForAccessibility, "no-hide-descendants", "the accent label is drawn once for sight, not read twice");
   }
 }
 
@@ -1298,7 +1321,12 @@ for (const [tab, component, expectedRequests] of [
     buildSessionForkTree, fetchSessionLabels, fetchLabelSessionIds, formatLabelRef, toUserSessionLabels, sessionInitiatorOf, normalizeSearchQuery,
     mergePanelSessions: (current, incoming) => [...current, ...incoming],
     usePagedQuery: () => ({ query: { error: null, refetch: async () => {} }, items: null, hasMore: false, loadingMore: false, loadMoreError: null, loadMore: async () => {} }),
-    Avatar: "Avatar", PrimaryButton: "PrimaryButton", SearchField: "SearchField", ScrollView: "ScrollView", LegendList: "LegendList", SessionLabelSheet: "SessionLabelSheet", Loader: "Loader", LoadingState: "LoadingState", ListEdgeLoader: "ListEdgeLoader", KeyboardAvoidingView: "KeyboardAvoidingView", PANEL_FILL: {},
+    Avatar: "Avatar", PrimaryButton: "PrimaryButton", SearchField: "SearchField", ScrollView: "ScrollView", AnimatedLegendList: "AnimatedLegendList", SessionLabelSheet: "SessionLabelSheet", Loader: "Loader", LoadingState: "LoadingState", ListEdgeLoader: "ListEdgeLoader", KeyboardAvoidingView: "KeyboardAvoidingView", PANEL_FILL: {},
+    FilterChipGroup: "FilterChipGroup", ListContinuityProvider: "ListContinuityProvider", ListContinuityRow: "ListContinuityRow",
+    chatPanelItemKey: loadChromeComponent("../src/components/SpacePanels.tsx", "chatPanelItemKey", {}),
+    useAnimatedRef: () => ({ current: null }), useScrollOffset() {}, useSharedValue: (value) => ({ get: () => value, set() {} }),
+    // Row motion is checked on its own; here the panel's items pass through it untouched.
+    useListContinuity: ({ items }) => ({ data: items, rows: {}, itemLayoutAnimation: undefined, onHeaderLayout() {}, onListLayout() {}, setVisibleKeys() {} }),
   });
   const props = { spaceId: "space", spaceName: "Space", sessions: [runningFixture], client, onChipsTouchChange() {}, onClose() {}, onNewChat() {}, onOpenSession() {} };
   const render = () => chromeNodes(runner.render(() => renderPanel(props)));
@@ -1307,7 +1335,7 @@ for (const [tab, component, expectedRequests] of [
   render(); await flushSync();
   // cfeed 01M6XJVJD42A3BJ9KGBMPJMQE3: focus changes and the page's menu re-render the mounted panel; with new
   // items every time, LegendList redrew every row and Space pushes stalled twice as long once the panel had opened.
-  const listData = () => render().find((node) => node.type === "LegendList").props.data;
+  const listData = () => render().find((node) => node.type === "AnimatedLegendList").props.data;
   assert.equal(listData(), listData(), "a re-render with unchanged inputs keeps the Chats panel's list items");
   assert.equal(interval("space:space:labels"), 15000, "label definitions participate in foreground polling");
   remoteLabels = [{ id: "web-label", name: "Created on web", source: "user", systemKey: null }];
@@ -1318,10 +1346,10 @@ for (const [tab, component, expectedRequests] of [
   chip.props.onPress();
   render(); await flushSync();
   assert.equal(interval("space:space:label-members:Created on web"), 15000);
-  assert.equal(render().find((node) => node.type === "LegendList").props.data.length, 0);
+  assert.equal(render().find((node) => node.type === "AnimatedLegendList").props.data.length, 0);
   remoteMembers = [runningFixture.id];
   await realtime({ type: "label.assignments.updated", spaceId: "space", payload: {} });
-  assert.equal(render().find((node) => node.type === "LegendList").props.data[0].session.id, runningFixture.id, "label assignments made on the web update the current filtered list");
+  assert.equal(render().find((node) => node.type === "AnimatedLegendList").props.data[0].session.id, runningFixture.id, "label assignments made on the web update the current filtered list");
   runner.unmount();
 }
 
@@ -1724,10 +1752,10 @@ for (const [path, labels, chips] of [
   ["../app/(tabs)/(spaces)/spaces.tsx", ["Recent", "All", "Pinned"], 2],
 ]) {
   const source = readFileSync(new URL(path, import.meta.url), "utf8");
-  assert.match(source, /import \{ FilterChip \} from "@\/src\/components\/FilterChip"/);
+  assert.match(source, /import \{ FilterChip, FilterChipGroup \} from "@\/src\/components\/FilterChip"/);
   assert.equal((source.match(/<FilterChip\s/g) ?? []).length, chips, "all filters must use the shared capsule");
   const theme = loadChromeComponent("../src/theme.ts", "darkTheme", themeTokenScope);
-  const renderChip = loadChromeComponent("../src/components/FilterChip.tsx", "FilterChip", { ...chromeScope, useAppTheme: () => theme });
+  const renderChip = loadChromeComponent("../src/components/FilterChip.tsx", "StandaloneChip", { ...chromeScope, useAppTheme: () => theme });
   for (const label of labels) {
     for (const selected of [false, true]) {
       let pressed = false;
@@ -1770,7 +1798,7 @@ for (const [path, labels, chips] of [
     selectSpaceList: ({ spaces }) => spaces, personalSpaceActivity: () => new Map(), SPACE_SEARCH_TYPES: ["space"],
     Screen: "Screen", LegendList: "LegendList", AccountAvatar: "AccountAvatar", DataError: "DataError", LoadingRows: "LoadingRows", Field: "Field", FIELD_INPUT_CLASS: "",
     EmptyState: "EmptyState", Loader: "Loader", LoadingState: "LoadingState", ListEdgeLoader: "ListEdgeLoader",
-    AdaptiveSheet: "AdaptiveSheet", PrimaryButton: "PrimaryButton", FilterChip: "FilterChip", SpaceRow: "SpaceRow", SpaceSearchRow: "SpaceSearchRow",
+    AdaptiveSheet: "AdaptiveSheet", PrimaryButton: "PrimaryButton", FilterChip: "FilterChip", FilterChipGroup: "FilterChipGroup", SpaceRow: "SpaceRow", SpaceSearchRow: "SpaceSearchRow",
     nativeMenus: false, NativeMenuButton: "NativeMenuButton", AnchoredActionMenu: "AnchoredActionMenu", MenuPresence: "MenuPresence", MenuAnchor: "MenuAnchor",
   });
   const render = () => chromeNodes(screen.render(() => renderSpaces()));
@@ -6183,6 +6211,21 @@ assert.deepEqual(chatLinkNavigation("/chat/s1/files", { sessionId: "s1", turn: n
   assert.equal(panel(turns).borderBottomLeftRadius, undefined, "above the keyboard a page sheet's bottom is square");
   keyboard.keyboardWillHide();
   assert.deepEqual(edges(turns), { top: 24, bottom: 817 }, "a page sheet returns to the full height below the status bar");
+
+  // A page sheet opened from a control (the update banner) unfolds out of its frame: one surface under the panel,
+  // only on a phone's page sheet clear of the keyboard.
+  const origin = { x: 12, y: 32, width: 351, height: 56, radius: 20 };
+  const unfolding = (props) => render(props).filter((node) => node.type === "ReanimatedView" && node.props.className === "absolute bg-surface");
+  assert.equal(unfolding({ origin }).length, 1, "a phone's page sheet unfolds from its origin");
+  assert.equal(unfolding({}).length, 0, "without an origin a sheet slides up as before");
+  assert.equal(unfolding({ ...fit, origin }).length, 0, "a fit sheet ignores the origin");
+  keyboard.keyboardWillShow({ height: 300 });
+  assert.equal(unfolding({ origin }).length, 0, "above the keyboard the sheet slides");
+  keyboard.keyboardWillHide();
+  const morphFrame = loadChromeComponent(path, "sheetMorphFrame", constants);
+  const page = { x: 0, y: 24, width: 375, height: 793 };
+  assert.deepEqual(morphFrame(origin, page, 0), { left: 12, top: 32, width: 351, height: 56, borderTopLeftRadius: 20, borderTopRightRadius: 20, borderBottomLeftRadius: 20, borderBottomRightRadius: 20 }, "the surface starts as the control");
+  assert.deepEqual(morphFrame(origin, page, 1), { left: 0, top: 24, width: 375, height: 793, borderTopLeftRadius: 38, borderTopRightRadius: 38, borderBottomLeftRadius: 62, borderBottomRightRadius: 62 }, "and lands as the page sheet, corners included");
   hooks.unmount();
 }
 

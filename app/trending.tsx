@@ -1,7 +1,7 @@
 import { useRouter } from "expo-router";
 import { useState } from "react";
 import { Text, View } from "react-native";
-import { FilterChip } from "@/src/components/FilterChip";
+import { FilterChip, FilterChipGroup } from "@/src/components/FilterChip";
 import type { TrendingBoard, TrendingDimension, TrendingEntry } from "@/src/data/trending";
 import { useTrending } from "@/src/data/use-trending";
 import { useTranslation } from "@/src/i18n";
@@ -55,9 +55,9 @@ export default function TrendingRoute() {
         onChange={setBoard}
       />
     </View>
-    <View accessibilityRole="tablist" className="flex-row px-2">
+    <FilterChipGroup className="flex-row px-2">
       {DIMENSIONS.map((item) => <FilterChip key={item} label={t(`trending.dimension.${item}`)} selected={item === dimension} onPress={() => setDimension(item)} />)}
-    </View>
+    </FilterChipGroup>
     {error ? <DataError message={error} onRetry={() => void refresh()} /> : null}
     {entries === null
       ? loading ? <LoadingRows count={6} /> : null

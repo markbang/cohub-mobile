@@ -12,7 +12,7 @@ import { SheetConfirmButton } from "@/src/components/SheetConfirmButton";
 import { raiseToastOverlay, ToastViewport } from "@/src/components/Toast";
 import type { AdaptiveSheetProps } from "./AdaptiveSheet";
 
-export type { AdaptiveSheetProps, SheetConfirm } from "./AdaptiveSheet";
+export type { AdaptiveSheetProps, SheetConfirm, SheetOrigin } from "./AdaptiveSheet";
 
 const COMPACT_BREAKPOINT = 720;
 

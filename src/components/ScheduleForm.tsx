@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { Platform, ScrollView, Text, TextInput, View } from "react-native";
-import { FilterChip } from "@/src/components/FilterChip";
+import { FilterChip, FilterChipGroup } from "@/src/components/FilterChip";
 import { CRON_PRESETS, isValidTimeZone, nextCronRuns, parseCron, summarizeCron, type CronSummary } from "@/src/data/cron";
 import { useTranslation, type Translate } from "@/src/i18n";
 import { useAppTheme } from "@/src/theme";
@@ -49,8 +49,10 @@ export function ScheduleForm({ values, onChange, withPrompt, disabled = false }:
       <TextInput value={values.prompt} onChangeText={(prompt) => set({ prompt })} editable={!disabled} multiline textAlignVertical="top" placeholder={t("schedule.field.promptPlaceholder")} placeholderTextColor={theme.colors.textFaint} accessibilityLabel={t("schedule.field.prompt")} className={`min-h-32 ${FIELD_INPUT_CLASS}`} />
     </Field> : null}
     <Field label={t("schedule.field.repeat")} error={values.cronExpression.trim() && !valid ? t("schedule.error.expression") : null} hint={valid ? cronSummaryText(summarizeCron(values.cronExpression), values.cronExpression, t) : t("schedule.field.repeatHint")}>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerClassName="gap-1" keyboardShouldPersistTaps="handled">
-        {CRON_PRESETS.map((preset) => <FilterChip key={preset.id} label={t(`schedule.preset.${preset.id}`)} selected={values.cronExpression.trim() === preset.expression} onPress={() => { if (!disabled) set({ cronExpression: preset.expression }); }} />)}
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+        <FilterChipGroup className="flex-row gap-1">
+          {CRON_PRESETS.map((preset) => <FilterChip key={preset.id} label={t(`schedule.preset.${preset.id}`)} selected={values.cronExpression.trim() === preset.expression} onPress={() => { if (!disabled) set({ cronExpression: preset.expression }); }} />)}
+        </FilterChipGroup>
       </ScrollView>
       <TextInput value={values.cronExpression} onChangeText={(cronExpression) => set({ cronExpression })} editable={!disabled} autoCapitalize="none" autoCorrect={false} placeholder="0 9 * * *" placeholderTextColor={theme.colors.textFaint} accessibilityLabel={t("schedule.field.repeat")} className={FIELD_INPUT_CLASS} style={MONO} />
     </Field>

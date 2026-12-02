@@ -1,8 +1,10 @@
 import type { InboxItem } from "@neta-art/cohub";
-import { LegendList } from "@legendapp/list/react-native";
+import type { ViewToken } from "@legendapp/list/react-native";
+import { AnimatedLegendList } from "@legendapp/list/reanimated";
 import { useRouter } from "expo-router";
-import { useState } from "react";
-import { View } from "react-native";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { View, type ScrollView } from "react-native";
+import { useAnimatedRef, useScrollOffset, useSharedValue } from "react-native-reanimated";
 import { InboxRow } from "@/src/components/InboxRow";
 import { useToast } from "@/src/components/Toast";
 import { inboxTarget, type InboxFilter } from "@/src/data/inbox";
@@ -10,6 +12,10 @@ import { useInboxList, useInboxSummary, useMarkInboxRead } from "@/src/data/use-
 import { useTranslation } from "@/src/i18n";
 import { AppRefreshControl, DataError, EmptyState, IconButton, ListEdgeLoader, LoadingRows, Screen, Segmented, TopBar } from "@/src/ui";
 import { useOpenChat } from "@/src/ui/pane";
+import { ListContinuityProvider, ListContinuityRow, useListContinuity } from "@/src/ui/list-continuity";
+
+const NO_ITEMS: InboxItem[] = [];
+const inboxItemKey = (item: InboxItem) => item.id;
 
 export default function InboxScreen() {
   const router = useRouter();
@@ -42,6 +48,25 @@ export default function InboxScreen() {
     setRefreshing(true);
     void list.query.refetch().finally(() => setRefreshing(false));
   };
+  const scrollRef = useAnimatedRef<ScrollView>();
+  const scrollY = useSharedValue(0);
+  useScrollOffset(scrollRef, scrollY);
+  // Rows change in place while a finger or a fling moves the list.
+  const scrollingRef = useRef({ dragging: false, momentum: false });
+  const visibleRowsRef = useRef<(keys: readonly string[]) => void>(() => undefined);
+  const onViewableItemsChanged = useCallback(({ viewableItems }: { viewableItems: ViewToken<InboxItem>[] }) => {
+    visibleRowsRef.current(viewableItems.filter((token) => token.isViewable).map((token) => token.key));
+  }, []);
+  const rowMotion = useListContinuity({
+    items: items ?? NO_ITEMS,
+    keyOf: inboxItemKey,
+    list: filter,
+    query: "",
+    quiet: () => scrollingRef.current.dragging || scrollingRef.current.momentum || refreshing,
+    scrollY,
+    contentInset: 0,
+  });
+  useEffect(() => { visibleRowsRef.current = rowMotion.setVisibleKeys; });
 
   return <Screen>
     <TopBar
@@ -60,19 +85,29 @@ export default function InboxScreen() {
       />
     </View>
     {error && !items ? <DataError message={error} onRetry={() => void list.query.refetch()} /> : null}
-    {!items ? (error ? null : <LoadingRows count={6} />) : <LegendList
+    {!items ? (error ? null : <LoadingRows count={6} />) : <ListContinuityProvider rows={rowMotion.rows}><AnimatedLegendList
       // The two filters are separate lists; a remount starts the other one at its top.
       key={filter}
-      data={items}
-      keyExtractor={(item) => item.id}
+      refScrollView={scrollRef}
+      onScrollBeginDrag={() => { scrollingRef.current = { dragging: true, momentum: false }; }}
+      onScrollEndDrag={() => { scrollingRef.current.dragging = false; }}
+      onMomentumScrollBegin={() => { scrollingRef.current.momentum = true; }}
+      onMomentumScrollEnd={() => { scrollingRef.current.momentum = false; }}
+      scrollEventThrottle={16}
+      data={rowMotion.data}
+      itemLayoutAnimation={rowMotion.itemLayoutAnimation}
+      keyExtractor={inboxItemKey}
+      onViewableItemsChanged={onViewableItemsChanged}
+      onLayout={rowMotion.onListLayout}
       estimatedItemSize={80}
       contentContainerStyle={{ paddingBottom: 32, flexGrow: items.length ? undefined : 1 }}
-      renderItem={({ item }) => <InboxRow item={item} onOpen={open} onMarkRead={read} />}
+      ListHeaderComponent={<View onLayout={rowMotion.onHeaderLayout} />}
+      renderItem={({ item }) => <ListContinuityRow rowKey={item.id}><InboxRow item={item} onOpen={open} onMarkRead={read} /></ListContinuityRow>}
       onEndReached={() => void loadMore()}
       onEndReachedThreshold={0.6}
       ListEmptyComponent={<EmptyState icon="bell" title={t("inbox.empty.title")} description={t("inbox.empty.body")} />}
       ListFooterComponent={list.loadingMore ? <ListEdgeLoader /> : null}
       refreshControl={<AppRefreshControl refreshing={refreshing} onRefresh={refresh} />}
-    />}
+    /></ListContinuityProvider>}
   </Screen>;
 }

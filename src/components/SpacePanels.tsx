@@ -3,11 +3,12 @@ import type { CohubClient, SessionInitiator, SessionListFork, SpaceFsEntry, User
 import { buildSessionForkTree, type SessionTreePosition } from "@/src/data/session-fork-tree";
 import { useIsFocused } from "expo-router";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { LegendList } from "@legendapp/list/react-native";
+import { LegendList, type ViewToken } from "@legendapp/list/react-native";
+import { AnimatedLegendList } from "@legendapp/list/reanimated";
 import { BackHandler, Pressable, ScrollView, Text, View } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
-import Reanimated, { cancelAnimation, Extrapolation, interpolate, useAnimatedReaction, useAnimatedStyle, useSharedValue, withSpring, ReduceMotion } from "react-native-reanimated";
+import Reanimated, { cancelAnimation, Easing, Extrapolation, FadeInLeft, FadeInRight, interpolate, useAnimatedReaction, useAnimatedRef, useAnimatedStyle, useScrollOffset, useSharedValue, withSpring, ReduceMotion } from "react-native-reanimated";
 import { scheduleOnRN } from "react-native-worklets";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { SessionSearchRow } from "@/src/components/SearchResultRow";
@@ -15,7 +16,7 @@ import { SessionForkToggle, SessionRow } from "@/src/components/SessionRow";
 import { sessionListStatus } from "@/src/data/session-status";
 import { SessionLabelSheet } from "@/src/components/SessionLabelSheet";
 import { SpaceFileRow } from "@/src/components/SpaceFileRow";
-import { FilterChip } from "@/src/components/FilterChip";
+import { FilterChip, FilterChipGroup } from "@/src/components/FilterChip";
 import { edgeChrome, useAppTheme } from "@/src/theme";
 import { useTranslation } from "@/src/i18n";
 import { normalizeSearchQuery, useRemoteSearch, type RemoteSessionSearchHit, type SessionNavigationTarget } from "@/src/data/session-search";
@@ -38,6 +39,8 @@ import { usePredictiveBackBlock } from "@/src/platform/predictive-back";
 import { AppIcon, Avatar, IconButton, ListEdgeLoader, Loader, LoadingState, PrimaryButton, SearchField, TopBar } from "@/src/ui";
 import { normalizeSpacePath, parentSpacePath, sortByRecent, spacePathName } from "@/src/utils";
 import { usePaneWidth } from "@/src/ui/pane";
+import { continuity, curves } from "@/src/motion";
+import { ListContinuityProvider, ListContinuityRow, useListContinuity } from "@/src/ui/list-continuity";
 
 export type SpacePanel = "chat" | "files";
 
@@ -323,6 +326,10 @@ type ChatPanelItem =
   | { kind: "remote"; hit: RemoteSessionSearchHit }
   | { kind: "fork-toggle"; rootId: string; hidden: number; expanded: boolean };
 
+function chatPanelItemKey(item: ChatPanelItem) {
+  return item.kind === "remote" ? `remote:${item.hit.sessionId}` : item.kind === "fork-toggle" ? `forks:${item.rootId}` : `local:${item.session.id}`;
+}
+
 type ChatListFilter =
   | { kind: "all" }
   | { kind: "initiator"; initiator: SessionInitiator }
@@ -462,6 +469,25 @@ function ChatPanel({ spaceId, spaceName, spaceAvatarUrl, sessions, client, onChi
   // LegendList memoizes each row on [item, extraData]; the row reads client/theme/locale,
   // which never change `listItems`, so they must flow through extraData.
   const rowExtraData = useMemo(() => ({ client, t, theme, prefetchSession }), [client, t, theme, prefetchSession]);
+  const scrollRef = useAnimatedRef<ScrollView>();
+  const scrollY = useSharedValue(0);
+  useScrollOffset(scrollRef, scrollY);
+  // Rows change in place while a finger or a fling moves the list.
+  const scrollingRef = useRef({ dragging: false, momentum: false });
+  const visibleRowsRef = useRef<(keys: readonly string[]) => void>(() => undefined);
+  const onViewableItemsChanged = useCallback(({ viewableItems }: { viewableItems: ViewToken<ChatPanelItem>[] }) => {
+    visibleRowsRef.current(viewableItems.filter((token) => token.isViewable).map((token) => token.key));
+  }, []);
+  const rowMotion = useListContinuity({
+    items: listItems,
+    keyOf: chatPanelItemKey,
+    list: listFilter.kind === "initiator" ? `initiator:${listFilter.initiator}` : listFilter.kind === "label" ? `label:${listFilter.label.id}` : listFilter.kind,
+    query: trimmedQuery,
+    quiet: () => scrollingRef.current.dragging || scrollingRef.current.momentum || !scopeInitialized,
+    scrollY,
+    contentInset: 0,
+  });
+  useEffect(() => { visibleRowsRef.current = rowMotion.setVisibleKeys; });
   const loadMore = async () => {
     if (!client || loadingMore) return;
     const current = queryClient.getQueryData<PanelScope>(scopeKey);
@@ -518,6 +544,7 @@ function ChatPanel({ spaceId, spaceName, spaceAvatarUrl, sessions, client, onChi
     { key: "archived", label: t("chats.archived"), icon: "archive", filter: { kind: "archived" } },
   ];
   const chipRow = <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, paddingRight: 8 }}>
+    <FilterChipGroup className="flex-row" style={{ gap: 8 }}>
     {filterChips.map((chip) => (
       <FilterChip
         key={chip.key}
@@ -527,6 +554,7 @@ function ChatPanel({ spaceId, spaceName, spaceAvatarUrl, sessions, client, onChi
         onPress={() => setListFilter(chip.filter)}
       />
     ))}
+    </FilterChipGroup>
     {labelsError ? <Pressable accessibilityRole="button" accessibilityLabel={t("space.panel.retryLabelsA11y")} onPress={reloadLabels}><Text className="text-caption text-accent">{t("space.panel.retryLabels")}</Text></Pressable> : null}
   </ScrollView>;
   return (
@@ -542,24 +570,34 @@ function ChatPanel({ spaceId, spaceName, spaceAvatarUrl, sessions, client, onChi
         {state.sessionStatusError ? <View className="flex-row items-center gap-2"><Text className="text-micro font-semibold text-danger flex-1">{state.sessionStatusError}</Text><Pressable accessibilityRole="button" accessibilityLabel={t("space.panel.retryStatuses")} onPress={() => void refreshSessionStatuses(displaySessions)}><Text className="text-micro font-semibold text-accent">{t("common.retry")}</Text></Pressable></View> : null}
         {labelSessionsError ? <View className="flex-row items-center gap-2"><Text selectable className="text-micro font-semibold text-danger flex-1">{labelSessionsError}</Text><Pressable accessibilityRole="button" accessibilityLabel={t("space.panel.retryLabeledChats")} onPress={reloadLabels}><Text className="text-micro font-semibold text-accent">{t("common.retry")}</Text></Pressable></View> : null}
       </View>
-      <LegendList
+      <ListContinuityProvider rows={rowMotion.rows}>
+      <AnimatedLegendList
+        refScrollView={scrollRef}
+        onScrollBeginDrag={() => { scrollingRef.current = { dragging: true, momentum: false }; }}
+        onScrollEndDrag={() => { scrollingRef.current.dragging = false; }}
+        onMomentumScrollBegin={() => { scrollingRef.current.momentum = true; }}
+        onMomentumScrollEnd={() => { scrollingRef.current.momentum = false; }}
+        scrollEventThrottle={16}
         estimatedItemSize={68}
-        maintainVisibleContentPosition
         scrollsChildToFocus={false}
-        data={listItems}
+        data={rowMotion.data}
+        itemLayoutAnimation={rowMotion.itemLayoutAnimation}
         extraData={rowExtraData}
-        keyExtractor={(item) => item.kind === "remote" ? `remote:${item.hit.sessionId}` : item.kind === "fork-toggle" ? `forks:${item.rootId}` : `local:${item.session.id}`}
-        renderItem={({ item }) => item.kind === "fork-toggle"
+        keyExtractor={chatPanelItemKey}
+        onViewableItemsChanged={onViewableItemsChanged}
+        onLayout={rowMotion.onListLayout}
+        renderItem={({ item }) => <ListContinuityRow rowKey={chatPanelItemKey(item)}>{item.kind === "fork-toggle"
           ? <SessionForkToggle hidden={item.hidden} expanded={item.expanded} showSpace={false} onPress={() => setExpandedForks((current) => { const next = new Set(current); if (!next.delete(item.rootId)) next.add(item.rootId); return next; })} />
           : item.kind === "remote"
           ? <SessionSearchRow hit={item.hit} showSpace={false} onPress={(target) => onOpenSession(item.hit.sessionId, target)} onPressIn={() => prefetchSession(item.hit.sessionId)} />
-          : <SessionRow session={item.session} fork={item.fork} tree={item.tree} showSpace={false} onPress={() => onOpenSession(item.session.id)} onPressIn={() => prefetchSession(item.session.id)} onLongPress={client ? () => openLabelSheet(item.session) : undefined} />}
+          : <SessionRow session={item.session} fork={item.fork} tree={item.tree} showSpace={false} onPress={() => onOpenSession(item.session.id)} onPressIn={() => prefetchSession(item.session.id)} onLongPress={client ? () => openLabelSheet(item.session) : undefined} />}</ListContinuityRow>}
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={{ paddingBottom: 24, flexGrow: listItems.length === 0 ? 1 : undefined }}
         ListFooterComponent={showLoadMore ? <View>{footerError ? <Text selectable className="text-micro font-semibold text-danger mx-4 mt-2">{footerError}</Text> : null}<Pressable accessibilityRole="button" accessibilityLabel={footerError ? t("space.panel.retryLoadMore") : t("space.panel.loadMore")} disabled={footerLoading} onPress={pressLoadMore} className="min-h-10 mx-4 mt-2 rounded-sm items-center justify-center active:bg-surface-pressed">{footerLoading ? <Loader /> : <Text className="text-caption text-accent">{footerError ? t("space.panel.retryLoadMore") : t("space.panel.loadMore")}</Text>}</Pressable></View> : null}
-        ListHeaderComponent={remoteQueryMatches && remoteSearch.loading && listItems.length > 0 ? <ListEdgeLoader label={t("chats.searching")} /> : null}
+        ListHeaderComponent={<View onLayout={rowMotion.onHeaderLayout}>{remoteQueryMatches && remoteSearch.loading && listItems.length > 0 ? <ListEdgeLoader label={t("chats.searching")} /> : null}</View>}
         ListEmptyComponent={emptyLoading ? <LoadingState label={trimmedQuery ? t("chats.searching") : undefined} /> : <View className="flex-1 min-h-45 items-center justify-center p-6"><AppIcon name={archivedView ? "archive" : listFilter.kind === "label" ? "tag" : trimmedQuery ? "search" : "messages"} size={28} tone="muted" /><Text className="text-body text-fg-muted mt-2 text-center">{emptyLabel}</Text></View>}
       />
+      </ListContinuityProvider>
       {labelSheetSession && client ? <SessionLabelSheet client={client} spaceId={spaceId} session={labelSheetSession} labels={labels} labelsError={labelsError} onLabelsReload={reloadLabels} onClose={closeLabelSheet} onChanged={reloadLabels} /> : null}
     </KeyboardAvoidingView>
   );
@@ -568,7 +606,10 @@ function ChatPanel({ spaceId, spaceName, spaceAvatarUrl, sessions, client, onChi
 function FilesPanel({ enabled = true, spaceId, spaceName, client, onClose, onOpenFile, onOpenFilesPage }: { enabled?: boolean; spaceId: string; spaceName: string; client: CohubClient | null; onClose: () => void; onOpenFile: (path: string) => void; onOpenFilesPage: () => void }) {
   const theme = useAppTheme();
   const { t } = useTranslation();
-  const [path, setPath] = useState("");
+  // `from` says which way the last move went, so the folder's contents enter from that side.
+  const [location, setLocation] = useState<{ path: string; from: "child" | "parent" | null }>({ path: "", from: null });
+  const path = location.path;
+  const setPath = (next: string, from: "child" | "parent") => setLocation({ path: next, from });
   const directory = useSpaceDirectory(client, spaceId, path, enabled);
   const { entries, loading } = directory;
   const error = enabled && !client ? t("files.panelConnect") : directory.error ? directory.error.message || t("files.loadError") : null;
@@ -576,7 +617,7 @@ function FilesPanel({ enabled = true, spaceId, spaceName, client, onClose, onOpe
 
   const openEntry = (entry: SpaceFsEntry) => {
     if (entry.type === "dir") {
-      setPath(normalizeSpacePath(entry.path));
+      setPath(normalizeSpacePath(entry.path), "child");
       return;
     }
     onOpenFile(entry.path);
@@ -589,8 +630,9 @@ function FilesPanel({ enabled = true, spaceId, spaceName, client, onClose, onOpe
   return (
     <View className="flex-1 min-h-0">
       <TopBar title={path ? spacePathName(path) : t("files.title")} subtitle={path ? `${spaceName} / ${path}` : spaceName} actions={<><IconButton name="external-link" label={t("space.panel.openFullFiles")} onPress={onOpenFilesPage} /><IconButton name="x" label={t("ui.sheet.close", { title: t("files.title") })} onPress={onClose} /></>} />
-      {path ? <Pressable accessibilityRole="button" accessibilityLabel={t("space.panel.backToParent")} onPress={() => setPath(parentSpacePath(path))} className="min-h-11 flex-row items-center gap-2 border-b border-border px-4 active:bg-surface-pressed"><AppIcon name="arrow-left" size={16} tone="muted" /><Text className="text-caption text-fg-secondary">{parentSpacePath(path) ? t("files.backTo", { name: spacePathName(parentSpacePath(path)) }) : t("files.backToFiles")}</Text></Pressable> : null}
+      {path ? <Pressable accessibilityRole="button" accessibilityLabel={t("space.panel.backToParent")} onPress={() => setPath(parentSpacePath(path), "parent")} className="min-h-11 flex-row items-center gap-2 border-b border-border px-4 active:bg-surface-pressed"><AppIcon name="arrow-left" size={16} tone="muted" /><Text className="text-caption text-fg-secondary">{parentSpacePath(path) ? t("files.backTo", { name: spacePathName(parentSpacePath(path)) }) : t("files.backToFiles")}</Text></Pressable> : null}
       {error && entries.length > 0 ? <Text selectable className="text-caption text-danger p-4">{error}</Text> : null}
+      <Reanimated.View key={path} entering={location.from === "child" ? FOLDER_ENTER_FROM_CHILD : location.from === "parent" ? FOLDER_ENTER_FROM_PARENT : undefined} style={PANEL_FILL}>
       {loading ? (
         <LoadingState label={t("files.loading")} />
       ) : error && entries.length === 0 ? (
@@ -607,6 +649,7 @@ function FilesPanel({ enabled = true, spaceId, spaceName, client, onClose, onOpe
           ListEmptyComponent={<View className="flex-1 min-h-45 items-center justify-center p-6"><AppIcon name="folder-open" size={28} tone="muted" /><Text className="text-body text-fg-muted mt-2 text-center">{path ? t("files.emptyFolder") : t("files.emptyWorkspace")}</Text></View>}
         />
       )}
+      </Reanimated.View>
     </View>
   );
 }
@@ -621,3 +664,6 @@ const styles = {
   backdrop: { position: "absolute" as const, top: 0, right: 0, bottom: 0, left: 0, backgroundColor: "#000000" },
 } satisfies Record<string, object>;
 const PANEL_FILL = { flex: 1, minHeight: 0 } as const;
+const FOLDER_EASING = Easing.bezier(...curves.easeOut);
+const FOLDER_ENTER_FROM_CHILD = FadeInRight.duration(continuity.folder.duration).easing(FOLDER_EASING);
+const FOLDER_ENTER_FROM_PARENT = FadeInLeft.duration(continuity.folder.duration).easing(FOLDER_EASING);
