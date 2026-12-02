@@ -82,6 +82,8 @@ internal class NodeAnimation(
   /** 0 repeats forever. */
   val iterations: Int,
   val easing: Interpolator,
+  /** Plays once per timeline on a row in the window; a rebound, recycled, or re-attached row skips it. */
+  val once: String?,
 )
 
 private fun parseAnimations(list: List<Any?>?): List<NodeAnimation> {
@@ -100,6 +102,7 @@ private fun parseAnimations(list: List<Any?>?): List<NodeAnimation> {
       delay = (spec.float("delay") ?: 0f).toLong().coerceAtLeast(0),
       iterations = (spec.float("iterations") ?: 1f).toInt().coerceAtLeast(0),
       easing = parseEasing(spec["easing"]),
+      once = spec.string("once"),
     )
   }
 }

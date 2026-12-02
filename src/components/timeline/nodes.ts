@@ -22,7 +22,7 @@ import type { Translate } from "@/src/i18n";
 import { getActiveLocale } from "@/src/i18n/core";
 import type { IconName } from "@/src/icons";
 import { SF_SYMBOLS } from "@/src/sf-symbols";
-import { curves, loops } from "@/src/motion";
+import { continuity, curves, loops } from "@/src/motion";
 import { colorWithOpacity, scaleFontSize, scaleLineHeight, typography, type AppTheme } from "@/src/theme";
 import { BUBBLE_PADDING_X, REPLY_INSET_X, REPLY_META_HEIGHT, getBubbleMaxWidth, getReplyContentWidth, getReplyRowWidth } from "@/src/ui/message-bubble-layout";
 import { contentText, hasRenderableContent, initials, messageText, previewText } from "@/src/utils";
@@ -42,6 +42,8 @@ export type NodeContext = {
   reducedMotion: boolean;
   /** Ids of the expanded disclosures (tool calls, steps, details). */
   expanded: ReadonlySet<string>;
+  /** How many times each disclosure was toggled in this timeline; keys its one-shot motion. */
+  toggles: ReadonlyMap<string, number>;
 };
 
 const color = (value: string) => processColor(value) as number;
@@ -70,6 +72,27 @@ export function icon(name: TimelineIconName, size: number, stroke: string, strok
   // Android draws Lucide to SF Symbols' measure, as `Glyph` does: 0.9 of the extent (a wider viewBox) and 0.7 of the stroke.
   const viewBox: readonly [number, number, number, number] = symbol ? [0, 0, 24, 24] : [-LUCIDE_INSET, -LUCIDE_INSET, 24 + LUCIDE_INSET * 2, 24 + LUCIDE_INSET * 2];
   return { type: "vector", viewBox, paths: symbol ? [] : iconPaths(name).map((d) => ({ d })), stroke: color(stroke), strokeWidth: symbol ? strokeWidth : strokeWidth * 0.7, absoluteStrokeWidth: true, style: { width: size, height: size }, ...symbol };
+}
+
+/**
+ * A disclosure the reader toggled: its chevron turns from the old direction into the new one, and opened contents
+ * fade in. Each toggle plays once, so a row rebuilt or scrolled back shows them at rest. Reduce Motion keeps the fade.
+ */
+function disclosureMotion(ctx: NodeContext, id: string, open: boolean): { chevron?: TimelineAnimation[]; contents?: TimelineAnimation[] } {
+  const count = ctx.toggles.get(id);
+  if (!count) return {};
+  const key = `${id}#${count}`;
+  return {
+    ...(ctx.reducedMotion ? {} : { chevron: [{ property: "rotate", keyframes: [{ at: 0, value: open ? -90 : 90 }, { at: 1, value: 0 }], duration: continuity.disclosureTurn.duration, easing: curves.easeOut, once: `${key}:chevron` }] }),
+    ...(open ? { contents: [{ property: "opacity", keyframes: [{ at: 0, value: 0 }, { at: 1, value: 1 }], duration: continuity.disclosureReveal.duration, easing: curves.easeOut, once: `${key}:contents` }] } : {}),
+  };
+}
+
+/** A disclosure's chevron: right while closed, down while open, turning between them when toggled. */
+function chevron(ctx: NodeContext, id: string, open: boolean, size: number): TimelineNode {
+  const node = icon(open ? "chevron-down" : "chevron-right", size, ctx.theme.colors.textFaint);
+  const turn = disclosureMotion(ctx, id, open).chevron;
+  return turn ? { ...node, animations: turn } : node;
 }
 
 const spin: TimelineAnimation = { property: "rotate", keyframes: [{ at: 0, value: 0 }, { at: 1, value: 360 }], duration: 900, iterations: 0 };
@@ -211,7 +234,7 @@ function toolCall(ctx: NodeContext, scope: string, block: Extract<ContentBlock, 
       ...(details.rest ? [codeText(ctx, details.rest, theme.colors.textSecondary)] : []),
     ];
     children.push({
-      type: "scroll", id: `${id}:details`, style: { maxHeight: TOOL_DETAILS_MAX_HEIGHT, marginTop: 4 },
+      type: "scroll", id: `${id}:details`, style: { maxHeight: TOOL_DETAILS_MAX_HEIGHT, marginTop: 4 }, animations: disclosureMotion(ctx, id, true).contents,
       contentStyle: { gap: 8, borderLeftWidth: STEP_RULE, borderLeftColor: color(theme.colors.border), paddingLeft: 12, paddingRight: 8 },
       children: [
         ...(input.length ? [label(t("message.tool.input"), theme.colors.textMuted), ...input] : []),
@@ -491,11 +514,11 @@ export function compactionNode(ctx: NodeContext, key: string, info: CompactionIn
             icon("archive", 16, theme.colors.textMuted),
             text(t("message.compaction.title"), textStyle("caption", theme.colors.textSecondary, { fontWeight: "600" })),
             details.length ? text(details.join(" · "), textStyle("micro", theme.colors.textMuted, { textAlign: "right" }), { numberOfLines: 1, style: { flex: 1 } }) : { type: "view", style: { flex: 1 } },
-            ...(hasSummary ? [icon(expanded ? "chevron-down" : "chevron-right", 14, theme.colors.textFaint)] : []),
+            ...(hasSummary ? [chevron(ctx, id, expanded, 14)] : []),
           ],
         },
         ...(expanded && hasSummary ? [{
-          type: "scroll" as const, style: { maxHeight: COMPACTION_SUMMARY_MAX_HEIGHT, borderTopWidth: 1, borderColor: color(theme.colors.border) },
+          type: "scroll" as const, style: { maxHeight: COMPACTION_SUMMARY_MAX_HEIGHT, borderTopWidth: 1, borderColor: color(theme.colors.border) }, animations: disclosureMotion(ctx, id, true).contents,
           contentStyle: { paddingHorizontal: 12, paddingVertical: 10 },
           // design-system: native timeline nodes take resolved colors; there is no className outside React views.
           children: [markdown(ctx, info.summary, { color: theme.colors.textSecondary, onSurface: true })],
@@ -525,10 +548,10 @@ function disclosure(ctx: NodeContext, id: string, items: readonly ProcessItem[],
             type: "view", style: { flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 1, minWidth: 0 },
             children: [icon(item.icon, 13, tint), text(item.value, textStyle("caption", tint, { fontVariant: ["tabular-nums"] }), { numberOfLines: 1, style: { flexShrink: 1 } })],
           })),
-          icon(expanded ? "chevron-down" : "chevron-right", 13, theme.colors.textFaint),
+          chevron(ctx, id, expanded, 13),
         ],
       },
-      ...(expanded ? [{ type: "view" as const, style: { marginTop: 8, gap: 8, borderLeftWidth: STEP_RULE, borderLeftColor: color(theme.colors.border), paddingLeft: 12 }, children }] : []),
+      ...(expanded ? [{ type: "view" as const, style: { marginTop: 8, gap: 8, borderLeftWidth: STEP_RULE, borderLeftColor: color(theme.colors.border), paddingLeft: 12 }, animations: disclosureMotion(ctx, id, true).contents, children }] : []),
     ],
   };
 }
@@ -626,11 +649,11 @@ export function botExchangeNode(ctx: NodeContext, id: string, exchange: BotExcha
           children: [
             peer ? { type: "view", action: "openBot", payload: { spaceId: exchange.peer }, pressedOpacity: 0.7, accessibilityRole: "button", accessibilityLabel: t("ui.openNamed", { name }), children: [face] } : face,
             text(direction, textStyle("caption", theme.colors.textMuted), { numberOfLines: 1, style: { flexShrink: 1 } }),
-            icon(open ? "chevron-down" : "chevron-right", 14, theme.colors.textFaint),
+            chevron(ctx, toggle, open, 14),
           ],
         },
         {
-          type: "view", style: { marginTop: 4, marginLeft: BOT_EXCHANGE_AVATAR_SIZE / 2, borderLeftWidth: STEP_RULE, borderLeftColor: color(theme.colors.border), paddingLeft: indent - BOT_EXCHANGE_AVATAR_SIZE / 2 - STEP_RULE, gap: 4 },
+          type: "view", style: { marginTop: 4, marginLeft: BOT_EXCHANGE_AVATAR_SIZE / 2, borderLeftWidth: STEP_RULE, borderLeftColor: color(theme.colors.border), paddingLeft: indent - BOT_EXCHANGE_AVATAR_SIZE / 2 - STEP_RULE, gap: 4 }, animations: disclosureMotion(ctx, toggle, open).contents,
           children: open
             ? contentNodes(ctx, id, exchange.content, { width: maxWidth - indent, color: ctx.theme.colors.textSecondary, sandboxImages })
             : [text(preview, textStyle("caption", theme.colors.textSecondary, { fontWeight: "400" }), { numberOfLines: 2 })],

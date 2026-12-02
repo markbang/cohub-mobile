@@ -1968,10 +1968,24 @@ try {
   assert.equal(row({ exchange: exchange(false), peer: null }).filter((node) => node.type === "Pressable").length, 1, "a Bot whose Space is not loaded has a face that opens nothing");
 
   const text = (value, _style, options) => ({ type: "text", value, ...options });
-  const node = (expanded, known = peer) => loadChromeComponent("../src/components/timeline/nodes.ts", "botExchangeNode", { getBubbleMaxWidth: (width) => width, previewText: flat, botExchangeText, BOT_EXCHANGE_AVATAR_SIZE: 20, BOT_EXCHANGE_PREVIEW: 280, BOT_BUBBLE_INSET, STEP_RULE: 1, color: (value) => value, text, textStyle: () => ({}), icon: (name) => ({ type: "icon", name }), botAvatar: () => ({ type: "avatar" }), contentNodes: (_ctx, scope, content) => [{ type: "content", scope, content }] })({ theme: { colors: {} }, t, width: 390, expanded: new Set(expanded) }, "m1", exchange(false), bot, known, {}).children[0];
+  const disclosureMotion = loadChromeComponent("../src/components/timeline/nodes.ts", "disclosureMotion", { continuity: { disclosureTurn: { duration: 240 }, disclosureReveal: { duration: 150 } }, curves: { easeOut: [0.23, 1, 0.32, 1] } });
+  const chevron = loadChromeComponent("../src/components/timeline/nodes.ts", "chevron", { disclosureMotion, icon: (name) => ({ type: "icon", name }) });
+  const node = (expanded, known = peer, motion = {}) => loadChromeComponent("../src/components/timeline/nodes.ts", "botExchangeNode", { getBubbleMaxWidth: (width) => width, previewText: flat, botExchangeText, BOT_EXCHANGE_AVATAR_SIZE: 20, BOT_EXCHANGE_PREVIEW: 280, BOT_BUBBLE_INSET, STEP_RULE: 1, color: (value) => value, text, textStyle: () => ({}), icon: (name) => ({ type: "icon", name }), chevron, disclosureMotion, botAvatar: () => ({ type: "avatar" }), contentNodes: (_ctx, scope, content) => [{ type: "content", scope, content }] })({ theme: { colors: {} }, t, width: 390, expanded: new Set(expanded), toggles: new Map(), reducedMotion: false, ...motion }, "m1", exchange(false), bot, known, {}).children[0];
   const [head, body] = node([]).children;
   assert.deepEqual([node([]).action, node([]).payload, head.children[0].action, head.children[0].payload, head.children[1].value, head.children[2].name, body.children[0].value, body.children[0].numberOfLines], ["toggle", { id: "exchange:m1" }, "openBot", { spaceId: peerId }, "bots.exchange(Writer, Cohub)", "chevron-right", "Check the deck. Then report.", 2], "the native timeline draws the same row");
   assert.deepEqual([node(["exchange:m1"]).children[1].children[0].type, node(["exchange:m1"]).accessibilityState, node([], null).children[0].children[0].action], ["content", { expanded: true }, undefined]);
+  // A disclosure the reader toggles turns its chevron from the old direction and fades its contents in, keyed per
+  // toggle so the native timeline plays each once; one never toggled, or a rebuilt row, draws at rest.
+  {
+    assert.deepEqual([node([]).children[0].children[2].animations, node(["exchange:m1"]).children[1].animations], [undefined, undefined], "an untoggled disclosure does not animate");
+    const opened = node(["exchange:m1"], peer, { toggles: new Map([["exchange:m1", 1]]) });
+    assert.deepEqual(opened.children[0].children[2].animations.map(({ property, keyframes, once }) => [property, keyframes.map((frame) => frame.value), once]), [["rotate", [-90, 0], "exchange:m1#1:chevron"]], "opening turns the down chevron in from pointing right");
+    assert.deepEqual(opened.children[1].animations.map(({ property, keyframes, once }) => [property, keyframes.map((frame) => frame.value), once]), [["opacity", [0, 1], "exchange:m1#1:contents"]], "opened contents fade in once");
+    const closed = node([], peer, { toggles: new Map([["exchange:m1", 2]]) });
+    assert.deepEqual([closed.children[0].children[2].name, closed.children[0].children[2].animations[0].keyframes.map((frame) => frame.value), closed.children[0].children[2].animations[0].once, closed.children[1].animations], ["chevron-right", [90, 0], "exchange:m1#2:chevron", undefined], "closing turns the right chevron in from pointing down, under a new key");
+    const reduced = node(["exchange:m1"], peer, { toggles: new Map([["exchange:m1", 1]]), reducedMotion: true });
+    assert.deepEqual([reduced.children[0].children[2].animations, reduced.children[1].animations?.[0].property], [undefined, "opacity"], "Reduce Motion keeps the fade and drops the turn");
+  }
 }
 const fadeAnimation = { duration: () => fadeAnimation };
 const renderConnectionBanner = loadChromeComponent("../src/ui.tsx", "ConnectionBanner", { ...chromeScope, Animated: { View: "Animated.View" }, FadeIn: fadeAnimation, FadeOut: fadeAnimation, motion: { fade: { duration: 150 } }, useOutageAnnouncement: () => undefined, useDelayedStatus: (_key, value) => value });

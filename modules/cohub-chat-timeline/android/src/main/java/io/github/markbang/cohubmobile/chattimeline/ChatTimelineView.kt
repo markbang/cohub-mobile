@@ -78,6 +78,9 @@ class ChatTimelineView(
   private var liftPadding = 0
   private var pendingTarget: Target? = null
   private val flights = mutableMapOf<String, PendingFlight>()
+
+  /** `once` animation keys already played in this timeline, shared by every row. */
+  private val playedOnce = HashSet<String>()
   private val runningFlights = mutableMapOf<String, ValueAnimator>()
 
   private class Target(
@@ -874,6 +877,7 @@ class ChatTimelineView(
               payload: Map<String, Any?>?,
             ) = dispatchAction(row.key, action, nodeId, payload)
           },
+          playedOnce,
         )
       row.layoutParams = RecyclerView.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
       return RowHolder(row)

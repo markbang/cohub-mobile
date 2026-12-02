@@ -23,6 +23,10 @@ export const continuity = {
   rowLeave: motion.fadeOut,
   rowEnter: motion.fade,
   search: motion.settle,
+  /** A disclosure's chevron turning to its new direction as the disclosure opens or closes. */
+  disclosureTurn: motion.settle,
+  /** An opened disclosure's contents fading in under its summary. */
+  disclosureReveal: motion.fade,
 } as const;
 
 /** Cubic-bezier control points; spread into Reanimated's `Easing.bezier`. Nothing on screen eases in. */

@@ -17,6 +17,12 @@ export type TimelineAnimation = {
   iterations?: number;
   /** Cubic bezier control points; linear when omitted. */
   easing?: readonly [number, number, number, number];
+  /**
+   * Makes this a one-shot keyed for the whole timeline: it plays the first time a row in the window shows the key,
+   * and a rebound, recycled, re-attached, or re-measured row skips it. Interrupted, it ends at its resting value,
+   * so give it one the view already has (opacity 1, no offset or rotation).
+   */
+  once?: string;
 };
 
 type NodeBase = {

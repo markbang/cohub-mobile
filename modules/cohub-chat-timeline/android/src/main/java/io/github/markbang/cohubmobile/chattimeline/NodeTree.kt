@@ -23,6 +23,7 @@ import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.widget.HorizontalScrollView
 import android.widget.TextView
+import androidx.core.animation.doOnEnd
 import androidx.core.view.AccessibilityDelegateCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
@@ -100,6 +101,9 @@ internal class Holder(
   var content: Holder? = null
   var animationSignature: Any? = null
   val animators = mutableListOf<ValueAnimator>()
+
+  /** One-shots still running; stopping one ends it at its last keyframe rather than where it was. */
+  val finishing = mutableListOf<ValueAnimator>()
 }
 
 /**
@@ -109,6 +113,10 @@ internal class Holder(
 internal class NodeReconciler(
   private val context: Context,
   private val events: NodeEvents,
+  /** The `once` keys this timeline has played. */
+  private val played: MutableSet<String>,
+  /** Whether the row is in the window, where a one-shot can be seen. */
+  private val shown: () -> Boolean,
 ) {
   /** Leaves with measure functions; Yoga only lets these be marked dirty. */
   val measured = mutableListOf<YogaNode>()
@@ -147,8 +155,7 @@ internal class NodeReconciler(
     if (running) {
       holder.node?.let { applyAnimations(holder, it) }
     } else {
-      holder.animators.forEach { it.cancel() }
-      holder.animators.clear()
+      stopAnimations(holder)
       holder.animationSignature = null
     }
     holder.children.forEach { setAnimating(it, running) }
@@ -156,8 +163,7 @@ internal class NodeReconciler(
   }
 
   fun release(holder: Holder) {
-    holder.animators.forEach { it.cancel() }
-    holder.animators.clear()
+    stopAnimations(holder)
     holder.children.forEach(::release)
     holder.content?.let(::release)
     (holder.view as? EnrichedMarkdown)?.cleanup()
@@ -358,9 +364,25 @@ internal class NodeReconciler(
     val signature = node.raw["animations"]
     if (holder.animationSignature == signature) return
     holder.animationSignature = signature
+    stopAnimations(holder)
+    for (animation in node.animations) {
+      val once = animation.once
+      if (once == null) {
+        holder.animators += startAnimation(holder.view, animation)
+        continue
+      }
+      if (!shown() || !played.add(once)) continue
+      val animator = startAnimation(holder.view, animation)
+      holder.finishing += animator
+      animator.doOnEnd { holder.finishing.remove(animator) }
+    }
+  }
+
+  private fun stopAnimations(holder: Holder) {
     holder.animators.forEach { it.cancel() }
     holder.animators.clear()
-    for (animation in node.animations) holder.animators += startAnimation(holder.view, animation)
+    holder.finishing.toList().forEach { it.end() }
+    holder.finishing.clear()
   }
 }
 

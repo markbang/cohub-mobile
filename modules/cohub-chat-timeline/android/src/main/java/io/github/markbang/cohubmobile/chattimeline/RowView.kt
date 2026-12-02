@@ -10,8 +10,9 @@ import kotlin.math.roundToInt
 internal class RowView(
   context: Context,
   events: NodeEvents,
+  played: MutableSet<String>,
 ) : ViewGroup(context) {
-  private val reconciler = NodeReconciler(context, events)
+  private val reconciler = NodeReconciler(context, events, played) { isAttachedToWindow }
   var root: Holder? = null
     private set
   var key: String? = null

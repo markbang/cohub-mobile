@@ -1317,10 +1317,21 @@ static void CHTApplyLayoutStyle(YGNodeRef node, NSDictionary *style)
   [self removeAnimations:holder];
   holder.animationSignature = signature;
   NSArray *animations = CHTArray(signature) ?: @[];
+  CHTRowView *row = self.row;
+  BOOL shown = row.window != nil;
   [animations enumerateObjectsUsingBlock:^(id entry, NSUInteger index, BOOL *stop) {
     NSDictionary *animation = CHTDict(entry);
-    if (animation)
-      CHTAddAnimation(holder.view.layer, animation, [NSString stringWithFormat:@"cht-%lu", (unsigned long)index]);
+    if (!animation)
+      return;
+    // A one-shot plays once per timeline, on a row the reader sees: a rebound, recycled, re-attached,
+    // or sizing row skips it. Removed early, it leaves the layer at its model value.
+    NSString *once = CHTString(animation[@"once"]);
+    if (once) {
+      if (!shown || !row.playedOnce || [row.playedOnce containsObject:once])
+        return;
+      [row.playedOnce addObject:once];
+    }
+    CHTAddAnimation(holder.view.layer, animation, [NSString stringWithFormat:@"cht-%lu", (unsigned long)index]);
   }];
 }
 

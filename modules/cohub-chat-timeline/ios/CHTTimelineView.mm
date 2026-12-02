@@ -68,6 +68,7 @@ static NSNumber *CHTNum(id value)
   NSMutableDictionary<NSString *, CHTRowView *> *_visible;
   NSMutableDictionary<NSString *, NSMutableArray<CHTRowView *> *> *_pool;
   NSMutableDictionary<NSString *, CHTRowView *> *_sizing;
+  NSMutableSet<NSString *> *_playedOnce;
   NSMutableSet<NSString *> *_inRange;
 
   // Props, in points.
@@ -135,6 +136,7 @@ static NSNumber *CHTNum(id value)
     _visible = [NSMutableDictionary dictionary];
     _pool = [NSMutableDictionary dictionary];
     _sizing = [NSMutableDictionary dictionary];
+    _playedOnce = [NSMutableSet set];
     _inRange = [NSMutableSet set];
     _flights = [NSMutableDictionary dictionary];
     _flown = [NSMutableSet set];
@@ -717,6 +719,7 @@ static NSNumber *CHTNum(id value)
     } else {
       row = [CHTRowView new];
       row.delegate = self;
+      row.playedOnce = _playedOnce;
       _rowsCreated++;
     }
     if (row.superview != _scroll)

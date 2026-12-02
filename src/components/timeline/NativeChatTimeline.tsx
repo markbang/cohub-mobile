@@ -157,6 +157,7 @@ export const NativeChatTimeline = forwardRef<NativeChatTimelineHandle, Props>(fu
   const nativeRef = useRef<ChatTimelineViewRef>(null);
   const frameRef = useRef<View>(null);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
+  const [toggles, setToggles] = useState<ReadonlyMap<string, number>>(() => new Map());
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   useEffect(() => {
     if (!copiedKey) return;
@@ -232,7 +233,7 @@ export const NativeChatTimeline = forwardRef<NativeChatTimelineHandle, Props>(fu
   });
   const stepsSignature = expandedTurns.map((turn) => `${turn.id}:${stepsByTurn.get(turn.id)?.status}:${stepsByTurn.get(turn.id)?.content?.length ?? -1}`).join("|");
 
-  const ctx = useMemo<NodeContext>(() => ({ theme, t, width: rowWidth, fontScale, reducedMotion: props.reducedMotion, expanded }), [expanded, fontScale, props.reducedMotion, rowWidth, t, theme]);
+  const ctx = useMemo<NodeContext>(() => ({ theme, t, width: rowWidth, fontScale, reducedMotion: props.reducedMotion, expanded, toggles }), [expanded, fontScale, props.reducedMotion, rowWidth, t, theme, toggles]);
   const cacheRef = useRef(new Map<string, Cached>());
   // The row the Delivered line sits under, as the last build found it.
   const deliveredRef = useRef<string | null>(null);
@@ -465,6 +466,7 @@ export const NativeChatTimeline = forwardRef<NativeChatTimelineHandle, Props>(fu
           if (!next.delete(id)) next.add(id);
           return next;
         });
+        setToggles((current) => new Map(current).set(id, (current.get(id) ?? 0) + 1));
         return;
       }
       case "copy":
