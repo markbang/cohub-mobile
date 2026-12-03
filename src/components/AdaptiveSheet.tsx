@@ -364,6 +364,12 @@ export function AdaptiveSheet({
   );
 }
 
+// Declared above sheetMorphFrame: a worklet reads its captured module bindings where the function is declared,
+// so a later const is in TDZ at module init (this white-screened the web App).
+const PAGE_PANEL = { width: "100%", borderTopLeftRadius: 38, borderTopRightRadius: 38 } as const;
+// Its bottom follows the screen's corners (62 pt on the reference iPhone); above the keyboard it stays square.
+const PAGE_PANEL_BOTTOM = { borderBottomLeftRadius: 62, borderBottomRightRadius: 62 } as const;
+
 /**
  * The unfolding surface at `progress` (0 at the origin, 1 at the page sheet): its frame and corners run from the
  * origin's to the page panel's. The panel's frame is relative to the modal, which covers the window.
@@ -401,9 +407,6 @@ const CARD_MARGIN = 24;
 // 57 × 4 pt, 6 pt down.
 const FLOAT_MARGIN = 8;
 const FLOATING_PANEL = { marginHorizontal: FLOAT_MARGIN, marginBottom: FLOAT_MARGIN, borderRadius: 36 } as const;
-const PAGE_PANEL = { width: "100%", borderTopLeftRadius: 38, borderTopRightRadius: 38 } as const;
-// Its bottom follows the screen's corners (62 pt on the reference iPhone); above the keyboard it stays square.
-const PAGE_PANEL_BOTTOM = { borderBottomLeftRadius: 62, borderBottomRightRadius: 62 } as const;
 const GRABBER = { width: 57, height: 4 } as const;
 const GRABBER_SLOT = { top: 6 } as const;
 // design-system: the scrim dims whatever theme sits underneath, so it stays black; its opacity is animated.
