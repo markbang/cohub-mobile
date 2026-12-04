@@ -45,7 +45,7 @@ import { hasFinalAssistantForTurn, isActiveTurnStatus, isTerminalTurnStatus, liv
 import { fetchSessionLabels, fetchLabelSessionIds, formatLabelRef, toUserSessionLabels } from "../src/data/session-labels.ts";
 import { sessionAttribution, sessionInitiatorFilterKeys, sessionInitiatorOf } from "../src/data/session-initiator.ts";
 import { chatThreadPlaceholder, claimedFailedSends, compactionInsertsTurn, isCompactionRecord, failedSendDraft, failedSendMessage, isAwaitingSubmit, isFailedSend, isLocalSend, isSubmittingSend, placeAwaitingSends, settleInterruptedSends, submitAwaitingSend, mergeDisplayMessages, mergeTurnWindows, messageIndexForTurn, messageRowKey, messagesFromTurns, messagesInWindow, nextTurnSequence, noteWindowTail, turnFitsWindow, turnSequenceForMessage, turnWindowsJoin, withFallbackUserContent, withTurnSequences } from "../src/data/session-history.ts";
-import { compactionFromMessage, compactionStats } from "../src/data/compaction.ts";
+import { compactionFromMessage, compactionFromTurn, compactionStats, isCompactionMessage, turnCompactionCount } from "../src/data/compaction.ts";
 import { appendVoiceText } from "../src/data/voice-append.ts";
 import { mapRemoteSearchResults, normalizeSearchQuery } from "../src/data/session-search.ts";
 import { DEVICE_CLI, deviceCliStateKey, shouldInstallDeviceCli } from "../src/data/device-cli.ts";
@@ -54,14 +54,14 @@ import { applySpaceToSessionSummaries, listAllSpaces, selectSpaceList, recentSpa
 import { createSessionLifecycle } from "../src/data/session-lifecycle.ts";
 import { reconcileSessionHead } from "../src/data/session-list-sync.ts";
 import { invalidateScopes } from "../src/data/query-scopes.ts";
-import { mergeTaskRuns, refreshTaskRuns } from "../src/data/task-sync.ts";
+import { backgroundCommandToolCall, isCommandRunning, mergeTaskRuns, refreshTaskRuns, runCommandTermination, runCommandText } from "../src/data/task-sync.ts";
 import { createStore } from "zustand/vanilla";
 import { focusManager, keepPreviousData, onlineManager, QueryClient, QueryObserver } from "@tanstack/react-query";
 import { emptyRunningSessions, loadRunningSessions, parseCachedRunningSessions, reconcileRunningSessions, runningSessionCandidates } from "../src/data/running-sessions.ts";
 import { createSpaceRealtime } from "../src/data/space-realtime.ts";
 import { spaceRealtimeChange, userSessionRealtimeChange } from "../src/data/space-realtime-events.ts";
 import { DEFAULT_SESSION_FILTER_MINUTES, getSessionStatus, sessionListStatus, hasMoreRecentSessions, isSessionInFilterWindow, latestTurn, loadSessionLatestTurns, parseSessionFilterMinutes, reconcileLatestTurn, reconcileTurnStatusPatch, sessionFilterCutoff, sessionPageState } from "../src/data/session-status.ts";
-import { createSendQueue, followupPreviewText, queuedFollowupTurns, followupQueueItems, isOptimisticFollowup, isSendQueueItem, shouldQueueFollowup } from "../src/data/followup-queue.ts";
+import { createSendQueue, followupPreviewText, isQueuedMessageTurn, joinReturnedDraft, queuedFollowupTurns, queuedTurnDraftText, followupQueueItems, isOptimisticFollowup, isSendQueueItem, shouldQueueFollowup } from "../src/data/followup-queue.ts";
 import { classifySaveConflict, isEditableTextFile, isFileConflictError, isMarkdownFile } from "../src/data/code-file.ts";
 import { detectCodeLanguage, resolveCodeLanguage } from "../src/data/code-language.ts";
 import { StreamingCodeTokenizer } from "../src/data/code-highlight-stream.ts";
@@ -91,8 +91,8 @@ import { channelHealthState, createSettingsChannel, createWeChatLoginPoller, isC
 
 import { activityContributorName, activityRange, localDateKey, tokenDays } from "../src/data/activity.ts";
 import { installSpaceMod } from "../src/data/space-mods.ts";
-import { detectSlashCommandTrigger, insertSlashCommand, selectSlashCommandItems, slashCommandLabel, slashCommandText } from "../src/data/slash-commands.ts";
-import { approvalModeFromTurns, canUseRuntimeHarness, fastServiceTier, harnessOptions, requestedRuntimeModel, runtimeHarnessFromTurn } from "../src/data/runtime.ts";
+import { detectSlashCommandTrigger, insertSlashCommand, selectSlashCommandItems, slashCommandLabel, slashCommandText, slashCommandTriggerGlyph } from "../src/data/slash-commands.ts";
+import { approvalModeFromTurns, canUseRuntimeHarness, continuesSessionRequest, fastServiceTier, harnessOptions, localCommandsForHarness, requestedRuntimeModel, runtimeHarnessFromTurn, usageLimitsForHarness } from "../src/data/runtime.ts";
 import { RELEASE_GRACE_MS, ToastClock, pushToast, toastDuration } from "../src/data/toast-queue.ts";
 
 const flushSync = async () => { for (let tick = 0; tick < 20; tick++) await Promise.resolve(); };
@@ -4322,7 +4322,7 @@ assert.equal(liveReplyAnchor(runningRowMessages, "not-yet-loaded", false), "queu
 assert.equal(liveReplyAnchor(runningRowMessages, "not-yet-loaded", true), null, "a window paged away from the tail does not show the tail's running reply under its last Turn");
 
 // The native timeline splits a message's attachments into rows that still belong to it.
-const timelineScope = { messageRowKey, turnSequenceForMessage };
+const timelineScope = { messageRowKey, turnSequenceForMessage, turnCompactionCount };
 const timelineRows = loadChromeComponent("../src/data/chat-timeline-rows.ts", "timelineRows", timelineScope);
 const visibleTimelineMessages = loadChromeComponent("../src/data/chat-timeline-rows.ts", "visibleTimelineMessages", timelineScope);
 const timelineTargetKey = loadChromeComponent("../src/data/chat-timeline-rows.ts", "timelineTargetKey", timelineScope);
@@ -4412,6 +4412,9 @@ const liveRowScope = {
   handleCopyMessage: () => {}, retryRow: () => {}, retryDisabled: false, pendingReply: false, discardSend: () => {}, view: { historyLoaded: true }, forkMessage: () => {}, forkingTurnId: null, forkOrigin: null, ForkedFromDivider: "ForkedFromDivider",
   speechVoice: null, speakTurn: () => {}, isSpeakableTurn, unreadMessageId: null, deliveredMessageId: null, UnreadDivider: "UnreadDivider",
   ArrivalRow: "ArrivalRow", arrivalBaseline: null, reducedMotion: false, isCatchUpArrival: () => false, messageRowKey,
+  turnCompactionCount, TurnCompactionNotice: "TurnCompactionNotice",
+  backgroundCommands: { runningByTurn: new Map(), stoppingIds: new Set(), stop: async () => {} },
+  handleStopBackgroundCommand: () => {},
   bot: null, botLayout: null, botPeers: new Map(), botMessageSpace, botExchange, openPeerBot: () => {}, BotNoteBubble: "BotNoteBubble", BotExchangeRow: "BotExchangeRow", BotTimeDivider: "BotTimeDivider", BOT_BUBBLE_INSET,
 };
 const compileRenderMessage = (scope) => new Function(...Object.keys(scope), ts.transpileModule(`return (${renderMessageSource});`, { compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React } }).outputText)(...Object.values(scope));
@@ -5368,7 +5371,7 @@ assert.deepEqual(
     queuedFollowup("steer", 5, { intent: "steer" }),
     queuedFollowup("done", 6, { status: "cancelled" }),
   ], "running").map((turn) => turn.id),
-  ["a", "b"],
+  ["a", "b", "steer"],
 );
 assert.deepEqual(queuedFollowupTurns([queuedFollowup("active", 7)], "active"), []);
 for (const status of ["completed", "failed", "interrupted", "merged", "cancelled"]) {
@@ -6695,6 +6698,162 @@ assert.equal(await relay.relayToBot(client, { spaceId: "bot", sessionId: "work",
   assert.deepEqual(collapsedTitlePlacement(402, threeButtons, 400), { left: 16, room: 202 }, "a title too long for the room starts at the leading inset and truncates");
   assert.deepEqual(collapsedTitlePlacement(402, 0, 50), { left: 176, room: 370 }, "without buttons the title is centered");
   assert.equal(collapsedTitlePlacement(0, threeButtons, 0).room, 0, "before the bar is measured the title has no room");
+}
+
+// Session continuation ignores cancelled and compaction turns when restoring harness, model, and approval mode.
+{
+  assert.equal(continuesSessionRequest({ executionKind: "agent", status: "completed", intent: "prompt" }), true);
+  assert.equal(continuesSessionRequest({ executionKind: "agent", status: "cancelled", intent: "followup" }), false);
+  assert.equal(continuesSessionRequest({ executionKind: "agent", status: "completed", intent: "compact" }), false);
+  assert.equal(continuesSessionRequest({ executionKind: "note", status: "completed", intent: "prompt" }), false);
+  const turns = [
+    { executionKind: "agent", status: "completed", intent: "prompt", meta: { harness: "codex", provider: "openai", model: "gpt-5.3-codex", approvalMode: "auto" } },
+    { executionKind: "agent", status: "cancelled", intent: "followup", meta: { harness: "codex", provider: "openai", model: "cancelled-model", approvalMode: "full_access" } },
+  ];
+  assert.deepEqual(requestedRuntimeModel(turns, "codex"), { provider: "openai", id: "gpt-5.3-codex" });
+  assert.equal(approvalModeFromTurns(turns, "codex"), "auto");
+}
+
+// Local harness slash commands deduplicate against Space commands, keep `$name` inserts, and surface usage limits.
+{
+  const runtimeStatus = {
+    kind: "local",
+    online: true,
+    capabilities: {
+      harnesses: ["claude", "codex"],
+      models: [],
+      commands: {
+        claude: {
+          listed: [
+            { name: "usage", insert: "/usage", source: "builtin", description: "Show usage" },
+            { name: "review", insert: "/review", source: "custom", description: "Review branch" },
+          ],
+          unsupported: ["clear"],
+        },
+        codex: {
+          listed: [
+            { name: "imagegen", insert: "$imagegen", source: "skill", description: "Generate images" },
+          ],
+          unsupported: [],
+        },
+      },
+    },
+    limits: {
+      claude: [{ provider: "anthropic", plan: null, windows: [{ id: "five_hour", minutes: 300, usedPercent: 34, resetsAt: null }] }],
+    },
+    fileWatcher: null,
+  };
+  assert.equal(localCommandsForHarness(runtimeStatus, "claude").length, 2);
+  assert.equal(localCommandsForHarness(runtimeStatus, "cohub").length, 0);
+  assert.equal(usageLimitsForHarness(runtimeStatus, "claude").length, 1);
+  assert.equal(usageLimitsForHarness(runtimeStatus, "codex").length, 0);
+
+  const items = selectSlashCommandItems({
+    prompts: [{ name: "review", description: "Space review", scope: "space" }],
+    skills: [],
+    harnessCommands: localCommandsForHarness(runtimeStatus, "claude"),
+    harnessGroup: "Claude Code",
+    query: "",
+  });
+  assert.equal(items.filter((item) => item.name === "review").length, 1, "Space command takes precedence over duplicate harness command");
+  assert.ok(items.some((item) => item.kind === "harness" && item.name === "usage"));
+
+  const codexItems = selectSlashCommandItems({
+    prompts: [],
+    skills: [],
+    harnessCommands: localCommandsForHarness(runtimeStatus, "codex"),
+    harnessGroup: "Codex",
+    query: "img".slice(0, 2),
+  });
+  assert.equal(codexItems.length, 1);
+  assert.equal(slashCommandTriggerGlyph(codexItems[0]), "$");
+  assert.equal(slashCommandText(codexItems[0]), "$imagegen");
+  assert.equal(insertSlashCommand("/im", { start: 0, end: 3, query: "im" }, codexItems[0]).markup, "$imagegen ");
+}
+
+// Queued steers stay in the queue and Stop returns plain queued messages back to the composer.
+{
+  const active = { id: "t1", status: "running", intent: "prompt", sequence: 1, createdAt: "2026-12-01T00:00:00Z" };
+  const steer = { id: "t2", status: "queued", intent: "steer", sequence: 2, createdAt: "2026-12-01T00:00:01Z", userText: "Wait, use bun" };
+  const followup = { id: "t3", status: "queued", intent: "followup", sequence: 3, createdAt: "2026-12-01T00:00:02Z", userText: "Then run tests" };
+  assert.equal(isQueuedMessageTurn(steer), true);
+  assert.deepEqual(queuedFollowupTurns([active, followup, steer], "t1").map((t) => t.id), ["t2", "t3"]);
+
+  assert.equal(queuedTurnDraftText({ userText: "hello", userContent: [{ type: "text", text: "hello" }], meta: null }), "hello");
+  assert.equal(queuedTurnDraftText({ userText: "expanded", userContent: [{ type: "text", text: "expanded" }], meta: { promptTemplate: { rawInput: "/review" } } }), "/review");
+  assert.equal(queuedTurnDraftText({ userText: "!ls", userContent: [{ type: "shell_command", command: "ls", rawText: "!ls" }], meta: null }), "!ls");
+  assert.equal(queuedTurnDraftText({ userText: "", userContent: [{ type: "image", source: { type: "url", url: "https://example.com/a.jpg" } }], meta: null }), null, "turns with image attachments stay in the queue");
+  assert.equal(joinReturnedDraft(["!ls"], "next"), "```\n!ls\n```\n\nnext", "a returned shell command is fenced when another message follows");
+  assert.equal(joinReturnedDraft(["first", "second"], ""), "first\n\nsecond");
+}
+
+// Turn-level context compactions attach a turnCompaction row at the end of the Turn.
+{
+  const turn = {
+    id: "turn-c",
+    sessionId: "sess-1",
+    sequence: 2,
+    status: "completed",
+    intent: "prompt",
+    intermediateSummary: { compaction: { count: 1, summarizedMessageCountTotal: 14, last: { tokensBefore: 120_000, estimatedTokensAfter: 18_000 } } },
+  };
+  assert.equal(turnCompactionCount(turn), 1);
+  const summaryInfo = compactionFromTurn(turn);
+  assert.equal(summaryInfo?.meta.summarizedMessageCount, 14);
+  assert.equal(summaryInfo?.meta.tokensBefore, 120_000);
+  const loadedMsg = { meta: { messageKind: "compacted", compaction: { summarizedMessageCount: 14 } }, content: [{ type: "system_note", note_type: "compacted", text: "Compacted summary" }] };
+  assert.equal(isCompactionMessage(loadedMsg), true);
+  assert.equal(compactionFromTurn(turn, [loadedMsg])?.summary, "Compacted summary");
+
+  const rows = timelineRows({
+    messages: [
+      { id: "m-user", role: "user", sequence: 1, meta: { turnSequence: 2 }, content: [{ type: "text", text: "hi" }] },
+      { id: "m-asst", role: "assistant", sequence: 2, meta: { turnSequence: 2, turnId: "turn-c" }, content: [{ type: "text", text: "done" }] },
+    ],
+    turnsBySequence: new Map([[2, [turn]]]),
+    forkSequence: null,
+    replyAnchor: null,
+    streamTurnId: null,
+    isActiveTurn: () => false,
+    hasMoreOlder: false,
+    hasMoreNewer: false,
+  });
+  assert.equal(rows.at(-1)?.kind, "turnCompaction", "compaction notice closes the Turn after the assistant reply");
+}
+
+// BYOK share mentions format provider copy, route to Settings -> BYOK, and register in settings navigation.
+{
+  const t = (key, params = {}) => `${key}${Object.keys(params).length ? JSON.stringify(params) : ""}`;
+  const sharedNotice = {
+    kind: "mention",
+    spaceId: null,
+    sessionId: null,
+    actors: [{ userUuid: "u-1", displayName: "Alice", avatarUrl: null }],
+    payload: { spaceTitle: null, sessionTitle: null, preview: null, byokProvider: "alice/codex" },
+  };
+  assert.deepEqual(inboxCopy(sharedNotice, t), { title: `inbox.byokShared{"actor":"Alice","provider":"alice/codex"}`, body: "" });
+  assert.deepEqual(inboxTarget(sharedNotice), { kind: "settings", section: "byok" });
+  assert.equal(isSettingsSection("byok"), true);
+}
+
+// Background run_command tasks expose termination states, tool call linkage, and realtime invalidation.
+{
+  const runningTask = {
+    id: "task-1",
+    taskType: "run_command",
+    status: "running",
+    payload: { data: { command: "bun run dev", origin: { kind: "bash_tool_call", toolCallId: "tool-1" } } },
+    result: null,
+  };
+  assert.equal(isCommandRunning(runningTask), true);
+  assert.equal(backgroundCommandToolCall(runningTask), "tool-1");
+  assert.equal(runCommandText(runningTask), "bun run dev");
+  assert.equal(runCommandTermination(runningTask), null);
+  assert.equal(runCommandTermination({ taskType: "run_command", status: "completed", result: { termination: { reason: "aborted" } } }), "aborted");
+  assert.equal(runCommandTermination({ taskType: "run_command", status: "completed", result: { termination: { reason: "timed_out" } } }), "timed_out");
+  assert.equal(runCommandTermination({ taskType: "run_command", status: "completed", result: { exitCode: 0 } }), "exited");
+  const change = spaceRealtimeChange({ type: "task.updated", spaceId: "space-1", payload: { task: { id: "task-1", status: "completed" } } });
+  assert.ok(change.prefixes.includes("space:space-1:bg-commands:"));
 }
 
 console.log("Chat workflow checks passed");

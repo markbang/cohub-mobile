@@ -2,8 +2,9 @@ import { Fragment, useMemo } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import type { RefObject } from "react";
 import { harnessLabel, type ApprovalMode } from "@neta-art/cohub";
-import { harnessOptions, type RuntimeHarness, type SpaceRuntimeStatus } from "@/src/data/runtime";
+import { harnessOptions, usageLimitsForHarness, type RuntimeHarness, type SpaceRuntimeStatus } from "@/src/data/runtime";
 import { ComposerMenu } from "@/src/components/ComposerMenu";
+import { UsageLimitsMeter, usageLimitsSummary } from "@/src/components/UsageLimitsMeter";
 import { MenuPresence } from "@/src/ui/MorphMenuSurface";
 import { useTranslation } from "@/src/i18n";
 import { AppIcon, HarnessIcon, IconButton } from "@/src/ui";
@@ -34,17 +35,26 @@ function executionSections({ approval, fast }: LocalExecutionMenu, t: Translate)
  * The picker's choices as system menu sections (iOS): cloud execution, then the local harnesses
  * with their availability, the current one checked, and a retry while the device is offline.
  */
-export function harnessMenuSections({ value, status, t, onSelect, onRefresh, execution = {} }: { value: RuntimeHarness; status: SpaceRuntimeStatus | null; t: Translate; onSelect: (harness: RuntimeHarness) => void; onRefresh: () => void; execution?: LocalExecutionMenu }): NativeMenuSection[] {
+export function harnessMenuSections({ value, status, t, locale = "en", onSelect, onRefresh, execution = {} }: { value: RuntimeHarness; status: SpaceRuntimeStatus | null; t: Translate; locale?: string; onSelect: (harness: RuntimeHarness) => void; onRefresh: () => void; execution?: LocalExecutionMenu }): NativeMenuSection[] {
   const online = status?.kind === "local" && status.online;
   const [cloud, ...local] = harnessOptions(status);
-  const item = ({ harness, availability }: (typeof local)[number]) => ({
-    icon: "check" as const,
-    title: harnessLabel(harness),
-    detail: harness === "cohub" ? t("runtime.cloudExecution") : availability === "missing" ? t("runtime.harness.notInstalled") : undefined,
-    checked: value === harness,
-    disabled: availability !== "ready",
-    onPress: () => onSelect(harness),
-  });
+  const item = ({ harness, availability }: (typeof local)[number]) => {
+    const limitsDetail = harness !== "cohub" && availability === "ready"
+      ? usageLimitsSummary(usageLimitsForHarness(status, harness), locale)
+      : null;
+    return {
+      icon: "check" as const,
+      title: harnessLabel(harness),
+      detail: harness === "cohub"
+        ? t("runtime.cloudExecution")
+        : availability === "missing"
+          ? t("runtime.harness.notInstalled")
+          : limitsDetail ?? undefined,
+      checked: value === harness,
+      disabled: availability !== "ready",
+      onPress: () => onSelect(harness),
+    };
+  };
   return [
     { actions: [item(cloud)] },
     { title: online ? t("runtime.localExecution") : `${t("runtime.localExecution")} · ${t("runtime.offline")}`, actions: [
@@ -78,6 +88,7 @@ export function HarnessPicker({
   const localSpace = status?.kind === "local";
   const online = localSpace && status.online;
   const options = useMemo(() => harnessOptions(status), [status]);
+  const selectedLimits = useMemo(() => usageLimitsForHarness(status, value), [status, value]);
 
   return <MenuPresence open={open}><ComposerMenu anchorRef={anchorRef} title={t("runtime.harness.title")} onClose={onClose} preferredWidth={300} testID="chat-harness-selector-menu">
       <View className="px-4 pt-3 pb-2">
@@ -118,6 +129,12 @@ export function HarnessPicker({
             </Pressable>
           </Fragment>;
         })}
+        {selectedLimits.length > 0 ? <>
+          <View className="h-px bg-border mx-0.5 my-1" />
+          <View className="px-3 py-2">
+            <UsageLimitsMeter limits={selectedLimits} />
+          </View>
+        </> : null}
         {executionSections(execution, t).map((section, index) => <Fragment key={section.title ?? `execution-${index}`}>
           <View className="h-px bg-border mx-0.5 my-1" />
           {section.title ? <Text className="text-micro font-semibold text-fg-muted px-3 pt-2 pb-1">{section.title}</Text> : null}

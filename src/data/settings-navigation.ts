@@ -10,6 +10,7 @@ export const settingsSections = {
   billing: { labelKey: "settings.section.billing", icon: "database" },
   apps: { labelKey: "settings.section.apps", icon: "box" },
   schedules: { labelKey: "settings.section.schedules", icon: "calendar-clock" },
+  byok: { labelKey: "settings.section.byok", icon: "sparkles" },
   referrals: { labelKey: "settings.section.referrals", icon: "gift" },
   browser: { labelKey: "settings.browser.title", icon: "external-link" },
 } as const satisfies Record<string, { labelKey: TranslationKey; icon: IconName }>;
@@ -28,7 +29,7 @@ export const settingsMenu = [
     { labelKey: "profile.language.title", icon: "globe", href: "/language" },
     { labelKey: "settings.browser.title", icon: "external-link", href: "/settings/browser" },
   ] },
-  { labelKey: "settings.group.workspace", items: (["apps", "schedules", "notifications", "channels", "rules"] as const).map((section) => ({
+  { labelKey: "settings.group.workspace", items: (["apps", "schedules", "byok", "notifications", "channels", "rules"] as const).map((section) => ({
     ...settingsSections[section], href: `/settings/${section}` as const,
   })) },
   { labelKey: "settings.group.app", items: [

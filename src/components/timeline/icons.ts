@@ -25,6 +25,7 @@ import { __iconData as play } from "lucide-react-native/icons/play";
 import { __iconData as refresh } from "lucide-react-native/icons/refresh-cw";
 import { __iconData as search } from "lucide-react-native/icons/search";
 import { __iconData as squarePen } from "lucide-react-native/icons/square-pen";
+import { __iconData as stop } from "lucide-react-native/icons/square";
 // SF Symbols' terminal is boxed, so Android draws Lucide's boxed one rather than the bare prompt.
 import { __iconData as terminal } from "lucide-react-native/icons/square-terminal";
 import { __iconData as trash } from "lucide-react-native/icons/trash";
@@ -36,7 +37,7 @@ import type { IconName } from "@/src/icons";
 const ICONS = {
   alert, archive, "book-open": bookOpen, box, brain, check, "check-check": checkCheck, "chevron-down": chevronDown,
   "chevron-right": chevronRight, "chevrons-down": chevronsDown, "chevrons-up": chevronsUp, clock, code, copy,
-  "file-text": fileText, folder, "git-fork": gitFork, globe, images, layers, "list-tree": listTree, pause, play, refresh, search, "square-pen": squarePen, terminal, trash, volume, wrench,
+  "file-text": fileText, folder, "git-fork": gitFork, globe, images, layers, "list-tree": listTree, pause, play, refresh, search, "square-pen": squarePen, stop, terminal, trash, volume, wrench,
 } satisfies Partial<Record<IconName, LucideIconData>>;
 
 export type TimelineIconName = keyof typeof ICONS;

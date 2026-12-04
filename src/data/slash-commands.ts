@@ -1,20 +1,21 @@
-import type { PromptTemplateCatalogEntry, SkillCatalogEntry } from "@neta-art/cohub";
+import type { HarnessCommand, PromptTemplateCatalogEntry, SkillCatalogEntry } from "@neta-art/cohub";
 
 /**
  * Composer slash commands, ported from the Cohub web composer.
  *
- * A slash command is plain text: the draft keeps `/name` or `/skill:name` and
- * the server expands it into the template or skill body when the turn starts.
- * This module only detects the token, ranks the catalog, and rewrites the text.
+ * A slash command is plain text: the draft keeps `/name`, `/skill:name`, or a
+ * local harness's insert text (such as `$name` for Codex skills) and the server
+ * or harness expands it when the turn starts.
  */
 
 export type SlashCommandTrigger = { start: number; end: number; query: string };
 
 export type SlashCommandItem = {
-  kind: "prompt" | "skill";
+  kind: "prompt" | "skill" | "harness";
   name: string;
+  insert?: string;
   description: string;
-  scope: PromptTemplateCatalogEntry["scope"];
+  scope?: PromptTemplateCatalogEntry["scope"];
   argumentHint?: string;
   category?: string;
   matchScore: number;
@@ -25,13 +26,19 @@ const SCAN_LIMIT = 160;
 const QUERY_LIMIT = 80;
 const SUGGESTION_LIMIT = 50;
 
-/** The canonical text a command inserts; skills keep the `/skill:` prefix. */
-export function slashCommandText(item: { kind: "prompt" | "skill"; name: string }) {
+/** Leading prefix glyph shown in the menu: `$` for Codex skills, `/` otherwise. */
+export function slashCommandTriggerGlyph(item: { insert?: string }): "$" | "/" {
+  return item.insert?.startsWith("$") ? "$" : "/";
+}
+
+/** The canonical text a command inserts; skills keep `/skill:` and harness commands keep their own insert. */
+export function slashCommandText(item: { kind: "prompt" | "skill" | "harness"; name: string; insert?: string }) {
+  if (item.kind === "harness" && item.insert) return item.insert;
   return item.kind === "skill" ? `/skill:${item.name}` : `/${item.name}`;
 }
 
 /** Label shown in the menu: skills are prefixed so they read apart from prompts. */
-export function slashCommandLabel(item: { kind: "prompt" | "skill"; name: string }) {
+export function slashCommandLabel(item: { kind: "prompt" | "skill" | "harness"; name: string }) {
   return item.kind === "skill" ? `skill:${item.name}` : item.name;
 }
 
@@ -65,6 +72,8 @@ function matchScore(query: string, name: string, category: string, description: 
 export function selectSlashCommandItems(input: {
   prompts: readonly PromptTemplateCatalogEntry[];
   skills: readonly SkillCatalogEntry[];
+  harnessCommands?: readonly HarnessCommand[];
+  harnessGroup?: string;
   query: string;
 }): SlashCommandItem[] {
   const query = input.query.toLowerCase();
@@ -97,12 +106,33 @@ export function selectSlashCommandItems(input: {
     if (score === 0) continue;
     items.push({ kind: "skill", name: skill.name, description: skill.description, scope: skill.scope, matchScore: score });
   }
+  const taken = new Set(items.map((item) => (item.kind === "skill" ? `skill:${item.name}` : item.name)));
+  for (const command of input.harnessCommands ?? []) {
+    if (taken.has(command.name)) continue;
+    const name = command.name.toLowerCase();
+    const description = command.description?.toLowerCase() ?? "";
+    let score = 0;
+    if (!query) score = 8;
+    else if (name.startsWith(query)) score = 100;
+    else if (name.includes(query)) score = 80;
+    else if (description.includes(query)) score = 48;
+    else continue;
+    items.push({
+      kind: "harness",
+      name: command.name,
+      insert: command.insert,
+      description: command.description ?? "",
+      ...(command.argumentHint ? { argumentHint: command.argumentHint } : {}),
+      ...(input.harnessGroup ? { category: input.harnessGroup } : {}),
+      matchScore: score,
+    });
+  }
   return items
     .sort((left, right) => {
       if (right.matchScore !== left.matchScore) return right.matchScore - left.matchScore;
       if (left.kind !== right.kind) return left.kind.localeCompare(right.kind);
-      const leftScope = left.category ?? left.scope;
-      const rightScope = right.category ?? right.scope;
+      const leftScope = left.category ?? left.scope ?? "";
+      const rightScope = right.category ?? right.scope ?? "";
       if (leftScope !== rightScope) return leftScope.localeCompare(rightScope);
       return left.name.localeCompare(right.name);
     })
@@ -113,7 +143,7 @@ export function selectSlashCommandItems(input: {
  * Replaces the active token with the command text, leaving room for arguments.
  * Leading whitespace survives because the trigger is measured on the raw draft.
  */
-export function insertSlashCommand(text: string, trigger: SlashCommandTrigger, item: { kind: "prompt" | "skill"; name: string }) {
+export function insertSlashCommand(text: string, trigger: SlashCommandTrigger, item: { kind: "prompt" | "skill" | "harness"; name: string; insert?: string }) {
   const head = `${text.slice(0, trigger.start)}${slashCommandText(item)} `;
   // Swallow one leading space from the remainder so re-picking a command does not stack spaces.
   const rest = text.slice(trigger.end);

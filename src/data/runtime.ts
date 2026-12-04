@@ -1,9 +1,18 @@
-import { isAgentTurn, isApprovalMode, isLocalHarness, isModelThinkingLevel, LOCAL_HARNESSES, STANDARD_SERVICE_TIER, type ApprovalMode, type HarnessKind, type RuntimeCapabilities, type RuntimeStatus, type SessionTurnRecord } from "@neta-art/cohub";
+import { isAgentTurn, isApprovalMode, isLocalHarness, isModelThinkingLevel, LOCAL_HARNESSES, STANDARD_SERVICE_TIER, type ApprovalMode, type HarnessCommand, type HarnessKind, type RuntimeCapabilities, type RuntimeStatus, type SessionTurnRecord, type UsageLimits } from "@neta-art/cohub";
 import type { ChatModelSelection } from "./types";
 
 export type RuntimeHarness = HarnessKind;
 export type LocalRuntimeModel = Omit<RuntimeCapabilities["models"][number], "harness" | "isDefault">;
 export type SpaceRuntimeStatus = RuntimeStatus;
+
+/** Cancelled and compaction Turns never carry over as a Chat's chosen harness, model, or approval mode. */
+export function continuesSessionRequest(turn: {
+  executionKind?: SessionTurnRecord["executionKind"];
+  status?: SessionTurnRecord["status"];
+  intent?: SessionTurnRecord["intent"];
+}): boolean {
+  return isAgentTurn(turn) && turn.status !== "cancelled" && turn.intent !== "compact";
+}
 
 export function canUseRuntimeHarness(status: SpaceRuntimeStatus | null, harness: RuntimeHarness): boolean {
   return harness === "cohub" || Boolean(status?.kind === "local" && status.online && status.capabilities?.harnesses.includes(harness));
@@ -44,9 +53,21 @@ export function approvalModesFor(status: SpaceRuntimeStatus | null, harness: Run
   return status.capabilities?.approvalModes?.[harness] ?? [];
 }
 
+/** Commands a local Harness publishes to the composer's `/` menu. */
+export function localCommandsForHarness(status: SpaceRuntimeStatus | null, harness: RuntimeHarness): readonly HarnessCommand[] {
+  if (harness === "cohub" || status?.kind !== "local" || !status.online) return [];
+  return status.capabilities?.commands?.[harness]?.listed ?? [];
+}
+
+/** Subscription usage windows reported by a local Harness. */
+export function usageLimitsForHarness(status: SpaceRuntimeStatus | null, harness: RuntimeHarness): readonly UsageLimits[] {
+  if (harness === "cohub" || status?.kind !== "local") return [];
+  return status.limits?.[harness] ?? [];
+}
+
 /** The last approval mode a Turn sent for this Harness; a Turn without one left the thread's settings as they were. */
-export function approvalModeFromTurns(turns: readonly { executionKind?: SessionTurnRecord["executionKind"]; meta?: Record<string, unknown> | null; harness?: string | null }[], harness: RuntimeHarness): ApprovalMode | null {
-  const mode = turns.findLast((turn) => isAgentTurn(turn) && runtimeHarnessFromTurn(turn) === harness && isApprovalMode(turn.meta?.approvalMode))?.meta?.approvalMode;
+export function approvalModeFromTurns(turns: readonly { executionKind?: SessionTurnRecord["executionKind"]; status?: SessionTurnRecord["status"]; intent?: SessionTurnRecord["intent"]; meta?: Record<string, unknown> | null; harness?: string | null }[], harness: RuntimeHarness): ApprovalMode | null {
+  const mode = turns.findLast((turn) => continuesSessionRequest(turn) && runtimeHarnessFromTurn(turn) === harness && isApprovalMode(turn.meta?.approvalMode))?.meta?.approvalMode;
   return isApprovalMode(mode) ? mode : null;
 }
 
@@ -55,8 +76,8 @@ export function approvalModeFromTurns(turns: readonly { executionKind?: SessionT
  * id the Harness reports for the model that answered, which need not be a Runtime catalog id; the request in
  * `meta` is. A request without a model left the choice to the Harness default.
  */
-export function requestedRuntimeModel(turns: readonly { executionKind?: SessionTurnRecord["executionKind"]; meta?: Record<string, unknown> | null; harness?: string | null }[], harness: RuntimeHarness): ChatModelSelection | null {
-  const meta = turns.findLast((turn) => isAgentTurn(turn) && runtimeHarnessFromTurn(turn) === harness)?.meta;
+export function requestedRuntimeModel(turns: readonly { executionKind?: SessionTurnRecord["executionKind"]; status?: SessionTurnRecord["status"]; intent?: SessionTurnRecord["intent"]; meta?: Record<string, unknown> | null; harness?: string | null }[], harness: RuntimeHarness): ChatModelSelection | null {
+  const meta = turns.findLast((turn) => continuesSessionRequest(turn) && runtimeHarnessFromTurn(turn) === harness)?.meta;
   if (typeof meta?.model !== "string" || typeof meta.provider !== "string") return null;
   const level = meta.requestedThinkingLevel;
   return { provider: meta.provider, id: meta.model, ...(typeof level === "string" && isModelThinkingLevel(level) ? { thinkingLevel: level } : {}) };

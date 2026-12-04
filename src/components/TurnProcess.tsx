@@ -1,13 +1,17 @@
-import type { CohubClient, ContentBlock, SessionTurnRecord } from "@neta-art/cohub";
+import type { CohubClient, ContentBlock, SessionTurnRecord, TaskRunRecord } from "@neta-art/cohub";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState, type ReactNode } from "react";
-import { Pressable, Text, View } from "react-native";
-import { LineDeltaText, MessageContent, useChipStyle } from "@/src/components/MessageContent";
+import { Platform, Pressable, Text, View } from "react-native";
+import { CompactionNotice, LineDeltaText, MessageContent, useChipStyle } from "@/src/components/MessageContent";
 import { streamingSteps, thinkingBlocks, turnProcessSummary } from "@/src/data/chat-rendering";
+import { compactionFromTurn, turnCompactionCount, turnCompactionQuery } from "@/src/data/compaction";
+import { runCommandText } from "@/src/data/task-sync";
 import { changedFiles } from "@/src/data/tool-call";
 import type { StreamView } from "@/src/data/types";
 import { useTranslation } from "@/src/i18n";
 import { AppIcon, Loader } from "@/src/ui";
+
+const MONO_FAMILY = Platform.OS === "ios" ? "Menlo" : "monospace";
 
 /** Archived steps never change for an object key, so one read serves every later expansion. */
 export function turnStepsQuery(client: CohubClient | null, spaceId: string, turn: SessionTurnRecord) {
@@ -32,7 +36,14 @@ export function turnStepsQuery(client: CohubClient | null, spaceId: string, turn
   };
 }
 
-export function TurnProcess({ turn, client, spaceId }: { turn: SessionTurnRecord; client: CohubClient | null; spaceId: string }) {
+export function TurnProcess({ turn, client, spaceId, backgroundCommands, stoppingIds, onStopCommand }: {
+  turn: SessionTurnRecord;
+  client: CohubClient | null;
+  spaceId: string;
+  backgroundCommands?: readonly TaskRunRecord[];
+  stoppingIds?: ReadonlySet<string>;
+  onStopCommand?: (runId: string) => void;
+}) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
   const objectKey = turn.intermediateIndex?.messagesObjectKey;
@@ -45,12 +56,73 @@ export function TurnProcess({ turn, client, spaceId }: { turn: SessionTurnRecord
   const thinking = useMemo(() => thinkingBlocks(turn.assistantContent), [turn.assistantContent]);
   const summary = turn.intermediateSummary;
   const hasSteps = Boolean(objectKey || summary?.messageCount || summary?.toolCallCount);
-  if (!hasSteps && thinking.length === 0) return null;
-  const process = turnProcessSummary(t, { hasSteps, steps: summary?.messageCount ?? null, tools: summary?.toolCallCount ?? null, durationMs: turn.durationMs ?? null });
-  return <ProcessDisclosure process={process} expanded={expanded} onToggle={() => setExpanded(!expanded)}>
+  const running = backgroundCommands ?? [];
+  if (!hasSteps && thinking.length === 0 && running.length === 0) return null;
+  const process = hasSteps || thinking.length > 0
+    ? turnProcessSummary(t, { hasSteps, steps: summary?.messageCount ?? null, tools: summary?.toolCallCount ?? null, durationMs: turn.durationMs ?? null })
+    : null;
+  const disclosure = process ? <ProcessDisclosure process={process} expanded={expanded} onToggle={() => setExpanded(!expanded)}>
     {!hasSteps ? null : errorMessage ? <Pressable accessibilityRole="button" onPress={() => void steps.refetch()}><Text className="text-caption text-danger">{errorMessage} {t("common.retry")}</Text></Pressable> : !objectKey ? <Text className="text-caption text-fg-muted">{t("turn.notArchived")}</Text> : content === null ? <Loader /> : content.length ? <><ChangedFiles blocks={content} /><MessageContent content={content} /></> : thinking.length ? null : <Text className="text-caption text-fg-muted">{t("turn.none")}</Text>}
     {thinking.length ? <MessageContent content={thinking} /> : null}
-  </ProcessDisclosure>;
+  </ProcessDisclosure> : null;
+  if (running.length === 0) return disclosure;
+  const commands = <BackgroundCommandsList runs={running} stoppingIds={stoppingIds} onStop={onStopCommand} />;
+  return disclosure ? <>{disclosure}{commands}</> : commands;
+}
+
+/** Running background shell commands belonging to a Turn, with Stop controls. */
+export function BackgroundCommandsList({ runs, stoppingIds, onStop }: {
+  runs: readonly TaskRunRecord[];
+  stoppingIds?: ReadonlySet<string>;
+  onStop?: (runId: string) => void;
+}) {
+  const { t } = useTranslation();
+  if (runs.length === 0) return null;
+  return <View className="px-4 pb-1 gap-1">
+    {runs.map((run) => {
+      const command = runCommandText(run) || run.id.slice(0, 8);
+      const stopping = stoppingIds?.has(run.id) ?? false;
+      return <View key={run.id} className="min-h-8 flex-row items-center gap-2">
+        <View className="size-1.5 rounded-full bg-accent" />
+        <Text numberOfLines={1} className="flex-1 min-w-0 text-caption text-fg-muted" style={{ fontFamily: MONO_FAMILY }}>$ {command}</Text>
+        <Text className="text-micro text-accent tabular-nums">{stopping ? t("tool.command.stopping") : t("tool.command.running")}</Text>
+        {!stopping && onStop ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("tool.command.stop")}
+            onPress={() => onStop(run.id)}
+            className="min-h-8 flex-row items-center gap-1 rounded-sm px-2 active:bg-surface-pressed"
+          >
+            <AppIcon name="stop" size={11} tone="muted" />
+            <Text className="text-micro font-semibold text-fg-secondary">{t("tool.command.stop")}</Text>
+          </Pressable>
+        ) : null}
+      </View>;
+    })}
+  </View>;
+}
+
+/** Compaction notice rendered at the end of a Turn that triggered context compaction. */
+export function TurnCompactionNotice({ turn, client, spaceId, liveMessages }: {
+  turn: SessionTurnRecord;
+  client: CohubClient | null;
+  spaceId: string;
+  liveMessages?: StreamView["intermediateMessages"];
+}) {
+  const [requested, setRequested] = useState(false);
+  const objectKey = turn.intermediateIndex?.messagesObjectKey;
+  const query = useQuery({
+    ...turnCompactionQuery(client, spaceId, turn),
+    enabled: requested && Boolean(objectKey && client),
+  });
+  const info = useMemo(
+    () => query.data ?? compactionFromTurn(turn, liveMessages),
+    [liveMessages, query.data, turn],
+  );
+  if (!info && turnCompactionCount(turn) === 0) return null;
+  if (!info) return null;
+  const canExpand = info.summary.length > 0 || Boolean(objectKey && client);
+  return <CompactionNotice info={info} canExpand={canExpand} loading={query.isFetching} onExpand={() => setRequested(true)} />;
 }
 
 /** The files a Turn's steps changed, as wrapping chips: the name and its line delta. */

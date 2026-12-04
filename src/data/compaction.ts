@@ -1,7 +1,7 @@
-import type { ContentBlock, MessageRecord } from "@neta-art/cohub";
+import type { CohubClient, ContentBlock, SessionTurnRecord } from "@neta-art/cohub";
 
 export type CompactionInfo = {
-  /** Summary the runtime stored for the compacted context; empty when absent. */
+  /** Summary the runtime stored for the compacted context; empty when absent or not yet loaded. */
   summary: string;
   /** Server compaction metadata (message counts, token counts) when present. */
   meta: Record<string, unknown>;
@@ -35,7 +35,7 @@ function finiteNumber(value: unknown): number | null {
  * return null so callers can render them untouched.
  */
 export function compactionFromMessage(
-  message: Pick<MessageRecord, "content" | "meta">,
+  message: { content?: ContentBlock[] | null; meta?: Record<string, unknown> | null },
 ): CompactionInfo | null {
   const note = (message.content ?? []).find(isCompactedSystemNote);
   const meta = record(message.meta?.compaction);
@@ -50,5 +50,53 @@ export function compactionStats(meta: Record<string, unknown>): CompactionStats 
     tokensBefore: finiteNumber(meta.tokensBefore),
     tokensAfter:
       finiteNumber(meta.estimatedTokensAfter) ?? finiteNumber(meta.tokensAfter),
+  };
+}
+
+export function isCompactionMessage(message: { meta?: Record<string, unknown> | null }): boolean {
+  return message.meta?.messageKind === "compacted";
+}
+
+export function turnCompactionCount(turn: Pick<SessionTurnRecord, "intermediateSummary">): number {
+  return turn.intermediateSummary?.compaction?.count ?? 0;
+}
+
+/**
+ * Compaction info for a Turn that triggered context compaction during execution.
+ * Uses the latest loaded or live compaction message when present (it already folds earlier ones),
+ * otherwise falls back to the Turn's archived summary counters until the user expands it.
+ */
+export function compactionFromTurn(
+  turn: Pick<SessionTurnRecord, "intermediateSummary">,
+  messages?: readonly { content: ContentBlock[]; meta?: Record<string, unknown> | null }[],
+): CompactionInfo | null {
+  const latest = messages?.filter(isCompactionMessage).at(-1);
+  if (latest) {
+    const info = compactionFromMessage(latest);
+    if (info) return info;
+  }
+  const stats = turn.intermediateSummary?.compaction;
+  if (!stats || stats.count <= 0) return null;
+  return {
+    summary: "",
+    meta: {
+      ...(typeof stats.summarizedMessageCountTotal === "number" ? { summarizedMessageCount: stats.summarizedMessageCountTotal } : {}),
+      ...(typeof stats.last?.tokensBefore === "number" ? { tokensBefore: stats.last.tokensBefore } : {}),
+      ...(typeof stats.last?.estimatedTokensAfter === "number" ? { estimatedTokensAfter: stats.last.estimatedTokensAfter } : {}),
+    },
+  };
+}
+
+/** Reads the latest compaction summary from a Turn's archived intermediate file on first expand. */
+export function turnCompactionQuery(client: CohubClient | null, spaceId: string, turn: SessionTurnRecord) {
+  const objectKey = turn.intermediateIndex?.messagesObjectKey;
+  return {
+    queryKey: ["turn-compaction", turn.sessionId, turn.id, objectKey],
+    queryFn: async ({ signal }: { signal: AbortSignal }): Promise<CompactionInfo | null> => {
+      const api = client!.space(spaceId).session(turn.sessionId).turns.intermediate;
+      const file = await api.get(turn.id, objectKey!, { signal });
+      return compactionFromTurn(turn, file?.messages ?? []);
+    },
+    staleTime: Infinity,
   };
 }

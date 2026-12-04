@@ -138,15 +138,22 @@ export function inboxCopy(notice: Notice, t: Translate): { title: string; body: 
   const body = markdownPlainText(mentionDisplayText(notice.payload.preview ?? "")).replace(/\s+/g, " ").trim();
   if (notice.kind === "mention") {
     const actor = notice.actors[0]?.displayName || t("inbox.someone");
+    const provider = notice.payload.byokProvider;
+    if (provider) return { title: t("inbox.byokShared", { actor, provider }), body: "" };
     return { title: where ? t("inbox.mentionedIn", { actor, where }) : t("inbox.mentioned", { actor }), body };
   }
   const subject = where || t("inbox.yourTask");
   return { title: t(notice.payload.status === "failed" ? "inbox.turnFailed" : "inbox.turnFinished", { subject }), body };
 }
 
-export type InboxTarget = { kind: "chat"; sessionId: string; spaceId: string | null } | { kind: "space"; spaceId: string } | null;
+export type InboxTarget =
+  | { kind: "chat"; sessionId: string; spaceId: string | null }
+  | { kind: "space"; spaceId: string }
+  | { kind: "settings"; section: "byok" }
+  | null;
 
-export function inboxTarget(notice: Pick<Notice, "spaceId" | "sessionId">): InboxTarget {
+export function inboxTarget(notice: Pick<Notice, "spaceId" | "sessionId"> & { payload?: Notice["payload"] }): InboxTarget {
+  if (notice.payload && "byokProvider" in notice.payload && notice.payload.byokProvider) return { kind: "settings", section: "byok" };
   if (notice.sessionId) return { kind: "chat", sessionId: notice.sessionId, spaceId: notice.spaceId };
   return notice.spaceId ? { kind: "space", spaceId: notice.spaceId } : null;
 }

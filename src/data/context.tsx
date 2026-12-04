@@ -1738,6 +1738,13 @@ export function AppProvider({
         space: typeof event.spaceId === "string" ? debugAlias("space", event.spaceId) : null,
         session: typeof event.sessionId === "string" ? debugAlias("session", event.sessionId) : null,
       });
+      if (event.type === "byok.providers.changed") {
+        void queryClient.invalidateQueries({ queryKey: ["byok:providers"] });
+        if (queryClient.getQueryData(MODELS_KEY) !== undefined) {
+          void queryClient.invalidateQueries({ queryKey: MODELS_KEY });
+        }
+        return;
+      }
       try {
         const listed = typeof event.sessionId === "string" && isListed(event.sessionId);
         const change = userSessionRealtimeChange(event, () => listed);
@@ -1749,7 +1756,7 @@ export function AppProvider({
       }
     });
     return () => { disposed = true; stop(); };
-  }, [applyRealtimeChange, client, dispatch, stateRef]);
+  }, [applyRealtimeChange, client, dispatch, queryClient, stateRef]);
 
   const spaceRealtime = useMemo(() => client ? createSpaceRealtime({
     subscribe: (spaceId, listener) => client.space(spaceId).subscribe(listener),

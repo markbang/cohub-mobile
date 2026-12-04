@@ -36,6 +36,7 @@ export default function InboxScreen() {
     const target = inboxTarget(item);
     if (target?.kind === "chat") openChat({ sessionId: target.sessionId, spaceId: target.spaceId ?? undefined });
     else if (target?.kind === "space") router.push({ pathname: "/space/[spaceId]", params: { spaceId: target.spaceId } });
+    else if (target?.kind === "settings") router.push({ pathname: "/settings/[section]", params: { section: target.section } });
   };
   const loadMore = async () => {
     try {

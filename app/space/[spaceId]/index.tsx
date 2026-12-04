@@ -16,7 +16,7 @@ import { usePagedQuery, useScreenQuery, useSyncQuery, type Page } from "@/src/da
 import { useQueryClient } from "@tanstack/react-query";
 import { useSpaceRealtime } from "@/src/data/use-space-realtime";
 import { useSpaceRuntime } from "@/src/data/use-space-runtime";
-import { mergeTaskRuns, refreshTaskRuns } from "@/src/data/task-sync";
+import { mergeTaskRuns, refreshTaskRuns, runCommandTermination } from "@/src/data/task-sync";
 import { publishSpaceSessionCount, SPACE_SESSION_COUNT_PAGE_SIZE } from "@/src/data/space-session-counts";
 import { useTranslation } from "@/src/i18n";
 import { AppIcon, AppRefreshControl, Avatar, TopBar, IconButton, LoadingState, PrimaryButton, Screen, SectionHeader, type IconName, type IconTone } from "@/src/ui";
@@ -343,7 +343,12 @@ export default function SpaceScreen() {
     <View>{resources.checkpoints.length > 0 ? resources.checkpoints.map((checkpoint) => <ResourceRow key={checkpoint.id} icon="bookmark" tone="muted" title={checkpoint.description || t("space.save", { hash: checkpoint.commitHash.slice(0, 8) })} meta={formatRelativeTime(checkpoint.createdAt)} subtitle={checkpoint.commitHash.slice(0, 8)} onPress={() => router.push({ pathname: "/space/[spaceId]/save/[checkpointId]", params: { spaceId: space.id, checkpointId: checkpoint.id } })} />) : <ResourceEmpty text={resourceLoading.checkpoints ? t("space.empty.savesLoading") : resourceFailures.checkpoints ? t("space.empty.loadFailed") : t("space.empty.saves")} />}</View>
 
     <SectionHeader title={t("space.section.tasks")} />
-    <View className="pb-6">{resources.tasks.length > 0 ? resources.tasks.map((task) => <ResourceRow key={task.id} icon={task.status === "running" || task.status === "pending" ? "sync" : task.status === "failed" ? "alert" : "check-circle"} tone={task.status === "failed" ? "danger" : task.status === "running" || task.status === "pending" ? "accent" : "success"} status={task.status} title={sentenceCase(task.taskType.replaceAll("_", " "))} meta={formatRelativeTime(task.updatedAt)} subtitle={task.errorMessage || t("space.taskAttempt", { time: formatRelativeTime(task.updatedAt), count: task.attemptCount })} onPress={() => router.push({ pathname: "/task/[taskId]", params: { taskId: task.id } })} />) : <ResourceEmpty text={resourceLoading.tasks ? t("space.empty.tasksLoading") : resourceFailures.tasks ? t("space.empty.loadFailed") : t("space.empty.tasks")} />}</View>
+    <View className="pb-6">{resources.tasks.length > 0 ? resources.tasks.map((task) => {
+      const termination = runCommandTermination(task);
+      const stopped = termination === "aborted" || termination === "timed_out";
+      const status = termination === "aborted" ? t("task.status.stopped") : termination === "timed_out" ? t("task.status.timedOut") : task.status;
+      return <ResourceRow key={task.id} icon={task.status === "running" || task.status === "pending" ? "sync" : task.status === "failed" ? "alert" : stopped ? "stop" : "check-circle"} tone={task.status === "failed" ? "danger" : task.status === "running" || task.status === "pending" ? "accent" : stopped ? "muted" : "success"} status={status} title={sentenceCase(task.taskType.replaceAll("_", " "))} meta={formatRelativeTime(task.updatedAt)} subtitle={task.errorMessage || t("space.taskAttempt", { time: formatRelativeTime(task.updatedAt), count: task.attemptCount })} onPress={() => router.push({ pathname: "/task/[taskId]", params: { taskId: task.id } })} />;
+    }) : <ResourceEmpty text={resourceLoading.tasks ? t("space.empty.tasksLoading") : resourceFailures.tasks ? t("space.empty.loadFailed") : t("space.empty.tasks")} />}</View>
     {taskCursor ? <View className="mb-5 items-center"><PrimaryButton variant="ghost" icon="chevrons-down" label={tasksLoadingMore ? t("space.tasks.loadingMore") : t("space.tasks.loadMore")} loading={tasksLoadingMore} onPress={() => void loadMoreTasks()} /></View> : null}
     </ScrollView>
       </View>

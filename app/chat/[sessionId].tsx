@@ -20,7 +20,7 @@ import { copyMessageText, formatTokenCount, MessageBubble, StreamCard } from "@/
 import { SendBubbleOverlay } from "@/src/components/SendBubbleOverlay";
 import { QueuedFollowupRow } from "@/src/components/QueuedFollowupRow";
 import { createSendFlight, isSendBubbleMessage, measureSendBubbleSource, type SendBubbleTransition } from "@/src/ui/send-bubble-motion";
-import { StreamingTurnProcess, TurnProcess } from "@/src/components/TurnProcess";
+import { StreamingTurnProcess, TurnCompactionNotice, TurnProcess } from "@/src/components/TurnProcess";
 import { ForkedFromDivider, SentFromLink, SentToList } from "@/src/components/RelatedSessionLinks";
 import { isDeliveredMessage, latestMessageId, readThrough, reachesUnread, unreadAssistantTurnCount, unreadStart, type UnreadStart } from "@/src/data/chat-read-state";
 import { forkPoint } from "@/src/data/session-fork";
@@ -52,7 +52,9 @@ import { useChatScrollTrace, useTraceTouches } from "@/src/components/use-chat-s
 import { useChatVisibleRows } from "@/src/components/use-chat-visible-rows";
 import { isCatchUpArrival, useChatCatchUp } from "@/src/components/use-chat-catch-up";
 import { markChatEntry } from "@/src/data/chat-entry-trace";
-import { cancelQueuedFollowup, followupQueueItems, isOptimisticFollowup, isSendQueueItem, queuedFollowupTurns, steerQueuedFollowup } from "@/src/data/followup-queue";
+import { cancelQueuedFollowup, followupQueueItems, isOptimisticFollowup, isSendQueueItem, joinReturnedDraft, queuedFollowupTurns, queuedTurnDraftText, steerQueuedFollowup } from "@/src/data/followup-queue";
+import { turnCompactionCount } from "@/src/data/compaction";
+import { useBackgroundCommands } from "@/src/data/use-background-commands";
 import { isActiveTurnStatus, isLiveStreamStatus, shouldShowLiveStream } from "@/src/data/chat-stream";
 import { liveReplyAnchor, MessageMeasurements, rowHeightMeasurement, thinkingBlocks } from "@/src/data/chat-rendering";
 import type { AttachmentDraft, ChatModelSelection } from "@/src/data/types";
@@ -67,12 +69,12 @@ import { stopTurnSpeech, toggleTurnSpeech } from "@/src/platform/turn-speech";
 import { formatUsd } from "@/src/data/space-wallet";
 import type { UploadTarget } from "@/src/data/attachment-uploads";
 import { useAttachmentUploadState } from "@/src/data/use-attachment-upload";
-import { approvalModeFromTurns, approvalModesFor, canUseRuntimeHarness, fastServiceTier, FAST_SERVICE_TIER, localModelsForHarness, requestedRuntimeModel, runtimeHarnessFromTurn, runtimeModelFor, supportsFast, type RuntimeHarness, type SpaceRuntimeStatus } from "@/src/data/runtime";
+import { approvalModeFromTurns, approvalModesFor, canUseRuntimeHarness, continuesSessionRequest, fastServiceTier, FAST_SERVICE_TIER, localCommandsForHarness, localModelsForHarness, requestedRuntimeModel, runtimeHarnessFromTurn, runtimeModelFor, supportsFast, type RuntimeHarness, type SpaceRuntimeStatus } from "@/src/data/runtime";
 import type { LocalExecution } from "@/src/data/context";
 import type { LocalExecutionMenu } from "@/src/components/ExecutionHarnessMenu";
 import { SessionApprovals } from "@/src/components/SessionApprovals";
 import { useSpaceRuntime } from "@/src/data/use-space-runtime";
-import { canForkTurn, harnessLabel, HttpError, isAgentTurn, type ApprovalMode, resolveWebBaseUrl, type SpaceRecord, type CohubClient, type ContentBlock, type LocalHarness, type MessageRecord, type ModelCatalogEntry, type SessionRecord, type SessionTurnRecord } from "@neta-art/cohub";
+import { canForkTurn, harnessLabel, HttpError, type ApprovalMode, resolveWebBaseUrl, type SpaceRecord, type CohubClient, type ContentBlock, type LocalHarness, type MessageRecord, type ModelCatalogEntry, type SessionRecord, type SessionTurnRecord, type TaskRunRecord } from "@neta-art/cohub";
 import { appendVoiceText as appendDictation } from "@/src/data/voice-append";
 import { chatThreadPlaceholder, failedSendDraft, failedSendMessage, isFailedSend, isSubmittingSend, mergeDisplayMessages, messageIndexForTurn, messageRowKey, messagesFromTurns, messagesInWindow, turnSequenceForMessage, withTurnSequences } from "@/src/data/session-history";
 import { useAppTheme, typography } from "@/src/theme";
@@ -263,7 +265,7 @@ function ChatContent({ sessionId: routeSessionId, draft = null, onCreated, initi
   const rootNavigation = useNavigationContainerRef();
   const traceBackPress = useBackPressTrace("chat", rootNavigation);
   const theme = useAppTheme();
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const showToast = useToast();
   const { client, userUuid, userKey, refreshHome, sendMessage, sendNewMessage, upsertSpace, discardFailedSend, abortSession, refreshSession, loadOlderTurns, loadNewerTurns, loadTurnIndex, jumpToTurn, loadLatestTurns, renameSession, setSessionArchived, forkSession, getAccessToken, loadModels, loadModelStatus, loadSessionReadSequence, saveSessionReadSequence, markSessionSeen, loadComposerDraft, saveComposerDraft, clearComposerDraft, refreshSessionStatuses } = useAppActions();
   // Each subscription is scoped to this Chat; token batches reach only LiveReply and LiveTurnProcess.
@@ -362,14 +364,7 @@ function ChatContent({ sessionId: routeSessionId, draft = null, onCreated, initi
     setInput(next);
   }, []);
   const mentions = useComposerMentions({ value: input, onChange: updateInput, currentSpaceId: spaceId || null, composer: composerMeasurementRef });
-  const slash = useComposerSlashCommands({ value: input, onChange: updateInput, spaceId: spaceId || null, composer: composerMeasurementRef });
   const { onFocusChange: onMentionsFocusChange } = mentions;
-  const { onFocusChange: onSlashFocusChange } = slash;
-  // The hooks' focus setters are stable, so this handler is too.
-  const handleComposerFocus = useCallback((focused: boolean) => {
-    onMentionsFocusChange(focused);
-    onSlashFocusChange(focused);
-  }, [onMentionsFocusChange, onSlashFocusChange]);
   const [sendFeedback, setSendFeedback] = useState<"idle" | "success">("idle");
   const sendFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => { if (sendFeedbackTimerRef.current !== null) clearTimeout(sendFeedbackTimerRef.current); }, []);
@@ -790,8 +785,34 @@ function ChatContent({ sessionId: routeSessionId, draft = null, onCreated, initi
   }, [headerHeight, measurements, measuredMessages, view.hasMoreOlder]);
   const turnsNewestFirst = useMemo(() => [...view.turns].reverse(), [view.turns]);
   const recordedModel = useMemo(() => recordedChatModel(turnsNewestFirst, messages, models), [messages, models, turnsNewestFirst]);
-  const lastAgentTurn = useMemo(() => turnsNewestFirst.find(isAgentTurn), [turnsNewestFirst]);
+  const lastAgentTurn = useMemo(() => turnsNewestFirst.find(continuesSessionRequest), [turnsNewestFirst]);
   const composerHarness: RuntimeHarness = bot ? "cohub" : selectedHarness ?? runtimeHarnessFromTurn(lastAgentTurn);
+  const harnessCommands = useMemo(() => localCommandsForHarness(runtime.status, composerHarness), [composerHarness, runtime.status]);
+  const slash = useComposerSlashCommands({
+    value: input,
+    onChange: updateInput,
+    spaceId: spaceId || null,
+    composer: composerMeasurementRef,
+    harnessCommands,
+    harnessGroup: composerHarness === "cohub" ? undefined : harnessLabel(composerHarness),
+  });
+  const { onFocusChange: onSlashFocusChange } = slash;
+  // The hooks' focus setters are stable, so this handler is too.
+  const handleComposerFocus = useCallback((focused: boolean) => {
+    onMentionsFocusChange(focused);
+    onSlashFocusChange(focused);
+  }, [onMentionsFocusChange, onSlashFocusChange]);
+  const backgroundCommands = useBackgroundCommands(client, spaceId, sessionId, !bot && Boolean(sessionId));
+  const { stop: stopBackgroundCommandRun } = backgroundCommands;
+  const handleStopBackgroundCommand = useCallback((taskRunId: string) => {
+    void stopBackgroundCommandRun(taskRunId).catch((error: unknown) => {
+      showToast({
+        title: t("tool.command.stopFailed"),
+        message: error instanceof Error ? error.message : undefined,
+        tone: "danger",
+      });
+    });
+  }, [showToast, stopBackgroundCommandRun, t]);
   const recordedLocalModel = useMemo(() => composerHarness === "cohub" ? null : requestedRuntimeModel(view.turns, composerHarness), [composerHarness, view.turns]);
   // A Bot's model is saved in its `bot.json`; its page and the bot mod read the same value.
   const [botModel, setBotModel] = useBotModel(client, spaceId, botSpace);
@@ -1184,9 +1205,46 @@ function ChatContent({ sessionId: routeSessionId, draft = null, onCreated, initi
     recordDebugEvent("chat.stop.started");
     haptics.commit();
     try {
+      const queuedAtStop = !bot ? queuedFollowups : [];
       // On a Bot's page the work runs in the Bot's working Chat; only a reply here belongs to this one.
       await abortSession(bot && botWork ? botWork.id : sessionId, { refresh: !bot });
       if (bot && botWork) await refreshSessionStatuses([botWork], { silent: true, force: true });
+      // Stop starts nothing new: return plain queued messages back to the composer, keeping turns with attachments.
+      if (!bot && client && spaceId && sessionId && queuedAtStop.length > 0) {
+        const returnable: { turn: SessionTurnRecord; text: string }[] = [];
+        let kept = 0;
+        for (const turn of queuedAtStop) {
+          const text = queuedTurnDraftText(turn);
+          if (text) returnable.push({ turn, text });
+          else kept += 1;
+        }
+        const returnedTexts: string[] = [];
+        if (returnable.length > 0) {
+          const results = await Promise.allSettled(
+            returnable.map(({ turn }) => cancelQueuedFollowup(client, spaceId, sessionId, turn.id)),
+          );
+          results.forEach((result, index) => {
+            if (result.status === "fulfilled") returnedTexts.push(returnable[index]!.text);
+          });
+          if (returnedTexts.length > 0) {
+            updateInput(joinReturnedDraft(returnedTexts, inputRef.current));
+            void refreshSession(sessionId, { silent: true }).catch(() => undefined);
+          }
+        }
+        const parts = [
+          returnedTexts.length === 1
+            ? t("chat.queueReturned.one")
+            : returnedTexts.length > 1
+              ? t("chat.queueReturned.many", { count: returnedTexts.length })
+              : "",
+          kept === 1
+            ? t("chat.queueKept.one")
+            : kept > 1
+              ? t("chat.queueKept.many", { count: kept })
+              : "",
+        ].filter(Boolean);
+        if (parts.length > 0) showToast({ title: parts.join(" "), tone: "neutral" });
+      }
       recordDebugEvent("chat.stop.ended", { outcome: "success" });
     } catch (error) {
       recordDebugEvent("chat.stop.ended", { outcome: "failed" });
@@ -1767,7 +1825,9 @@ function ChatContent({ sessionId: routeSessionId, draft = null, onCreated, initi
     const messageTurn = typeof item.meta?.turnId === "string" ? turnsById.get(item.meta.turnId) ?? null : null;
     const sequenceTurns = item.role === "user" && sequence !== null ? turnsBySequence.get(sequence) : undefined;
     const newer = messages[index + 1];
-    const endsForkPrefix = forkOrigin !== null && sequence === forkOrigin.sequence && (newer ? turnSequenceForMessage(newer) : null) !== sequence;
+    const endsTurn = sequence !== null && (newer ? turnSequenceForMessage(newer) : null) !== sequence;
+    const endsForkPrefix = forkOrigin !== null && sequence === forkOrigin.sequence && endsTurn;
+    const compactedTurns = !bot && endsTurn ? (turnsBySequence.get(sequence) ?? []).filter((entry) => entry.intent !== "compact" && turnCompactionCount(entry) > 0) : [];
     // Rows keep their renderItem closure across prepends and window jumps (messages is
     // deliberately outside extraData), so onLayout can arrive with a stale index or an
     // unsized row; skipping is required because throwing inside a native event handler
@@ -1781,8 +1841,8 @@ function ChatContent({ sessionId: routeSessionId, draft = null, onCreated, initi
       : writer
       ? <BotNoteBubble message={item} spaceId={spaceId || null} availableWidth={rowWidth} />
       : <MessageBubble message={item} local={item.meta?.optimistic === true} hidden={isTransitionMessage} bubbleRef={isTransitionMessage ? sendBubbleRef : undefined} availableWidth={rowWidth} onRetry={retryRow} retryDisabled={retryDisabled} onDiscard={discardSend} spaceId={spaceId || null} rowInset={BOT_BUBBLE_INSET} delivered={item.id === deliveredMessageId} />}</>
-      : <>{sequenceTurns?.[0] ? <SentFromLink turn={sequenceTurns[0]} client={client} lookupSession={lookupSession} onOpen={openRelatedSession} /> : null}<MessageBubble message={item} local={item.meta?.optimistic === true} hidden={isTransitionMessage} bubbleRef={isTransitionMessage ? sendBubbleRef : undefined} availableWidth={rowWidth} onCopy={handleCopyMessage} onRetry={retryRow} retryDisabled={retryDisabled} onDiscard={discardSend} onFork={messageTurn && canForkTurn(messageTurn) ? forkMessage : undefined} onSpeak={speechVoice && isSpeakableTurn(messageTurn) ? speakTurn : undefined} forkDisabled={forkingTurnId !== null} forking={forkingTurnId !== null && forkingTurnId === item.meta?.turnId} spaceId={spaceId || null} delivered={item.id === deliveredMessageId} />{sequenceTurns?.map((entry) => <View key={entry.id}>{isActiveTurnStatus(entry.status) || entry.id === streamTurnId ? <LiveTurnProcess sessionId={sessionId} turn={entry} client={client} spaceId={spaceId} /> : <TurnProcess turn={entry} client={client} spaceId={spaceId} />}<SentToList turn={entry} spaceId={spaceId} client={client} lookupSession={lookupSession} onOpen={openRelatedSession} /></View>)}{item.id === replyAnchor ? <LiveReply sessionId={sessionId} showStream={liveStream} pending={pendingReply} processInRow={Boolean(sequenceTurns?.some((entry) => entry.id === streamTurnId))} availableWidth={rowWidth} /> : null}{endsForkPrefix ? <ForkedFromDivider origin={forkOrigin.ref} client={client} lookupSession={lookupSession} onOpen={openRelatedSession} /> : null}</>}</ArrivalRow></View>;
-  }, [arrivalBaseline, bot, botLayout, botPeers, client, discardSend, openPeerBot, forkMessage, speakTurn, speechVoice, forkOrigin, forkingTurnId, handleCopyMessage, retryRow, retryDisabled, rowWidth, lookupSession, measuredMessages, measurements, messages, unreadMessageId, deliveredMessageId, liveStream, openRelatedSession, pendingReply, reducedMotion, replyAnchor, queueTransitionActive, sendBubbleRef, sendTransition, sessionId, spaceId, streamTurnId, trace, trackRow, turnsById, turnsBySequence]);
+      : <>{sequenceTurns?.[0] ? <SentFromLink turn={sequenceTurns[0]} client={client} lookupSession={lookupSession} onOpen={openRelatedSession} /> : null}<MessageBubble message={item} local={item.meta?.optimistic === true} hidden={isTransitionMessage} bubbleRef={isTransitionMessage ? sendBubbleRef : undefined} availableWidth={rowWidth} onCopy={handleCopyMessage} onRetry={retryRow} retryDisabled={retryDisabled} onDiscard={discardSend} onFork={messageTurn && canForkTurn(messageTurn) ? forkMessage : undefined} onSpeak={speechVoice && isSpeakableTurn(messageTurn) ? speakTurn : undefined} forkDisabled={forkingTurnId !== null} forking={forkingTurnId !== null && forkingTurnId === item.meta?.turnId} spaceId={spaceId || null} delivered={item.id === deliveredMessageId} />{sequenceTurns?.map((entry) => <View key={entry.id}>{isActiveTurnStatus(entry.status) || entry.id === streamTurnId ? <LiveTurnProcess sessionId={sessionId} turn={entry} client={client} spaceId={spaceId} backgroundCommands={backgroundCommands.runningByTurn.get(entry.id)} stoppingIds={backgroundCommands.stoppingIds} onStopCommand={handleStopBackgroundCommand} /> : <TurnProcess turn={entry} client={client} spaceId={spaceId} backgroundCommands={backgroundCommands.runningByTurn.get(entry.id)} stoppingIds={backgroundCommands.stoppingIds} onStopCommand={handleStopBackgroundCommand} />}<SentToList turn={entry} spaceId={spaceId} client={client} lookupSession={lookupSession} onOpen={openRelatedSession} /></View>)}{item.id === replyAnchor ? <LiveReply sessionId={sessionId} showStream={liveStream} pending={pendingReply} processInRow={Boolean(sequenceTurns?.some((entry) => entry.id === streamTurnId))} availableWidth={rowWidth} /> : null}{compactedTurns.map((entry) => <TurnCompactionNotice key={`compaction:${entry.id}`} turn={entry} client={client} spaceId={spaceId} />)}{endsForkPrefix ? <ForkedFromDivider origin={forkOrigin.ref} client={client} lookupSession={lookupSession} onOpen={openRelatedSession} /> : null}</>}</ArrivalRow></View>;
+  }, [arrivalBaseline, backgroundCommands.runningByTurn, backgroundCommands.stoppingIds, bot, botLayout, botPeers, client, discardSend, openPeerBot, forkMessage, speakTurn, speechVoice, forkOrigin, forkingTurnId, handleCopyMessage, handleStopBackgroundCommand, retryRow, retryDisabled, rowWidth, lookupSession, measuredMessages, measurements, messages, unreadMessageId, deliveredMessageId, liveStream, openRelatedSession, pendingReply, reducedMotion, replyAnchor, queueTransitionActive, sendBubbleRef, sendTransition, sessionId, spaceId, streamTurnId, trace, trackRow, turnsById, turnsBySequence]);
 
   if (draft && !draftSpace && !sessionId) {
     const failure = spaceLookup.error && !spaceLookup.isFetching ? spaceLookup.error : null;
@@ -1845,6 +1905,8 @@ function ChatContent({ sessionId: routeSessionId, draft = null, onCreated, initi
           onRetry={retryRow}
           onDiscard={discardSend}
           onFork={forkMessage}
+          backgroundCommands={backgroundCommands}
+          onStopCommand={handleStopBackgroundCommand}
           speechEnabled={Boolean(speechVoice)}
           onSpeak={speakTurn}
           onLoadOlder={timelineLoadOlder}
@@ -1917,7 +1979,7 @@ function ChatContent({ sessionId: routeSessionId, draft = null, onCreated, initi
             {queueItems.map((item) => {
               const turn = item.turn;
               const inFlight = transitionQueueItem?.key === item.key;
-              return <QueuedFollowupRow key={item.key} preview={item.preview} pending={!turn || pendingFollowupAction === turn.id} hidden={inFlight} rowRef={inFlight ? sendQueueRef : undefined} onSteer={turn ? () => void runFollowupAction(turn.id, "steer") : undefined} onCancel={turn ? () => void runFollowupAction(turn.id, "cancel") : undefined} />;
+              return <QueuedFollowupRow key={item.key} preview={item.preview} steering={turn?.intent === "steer"} pending={!turn || pendingFollowupAction === turn.id} hidden={inFlight} rowRef={inFlight ? sendQueueRef : undefined} onSteer={turn ? () => void runFollowupAction(turn.id, "steer") : undefined} onCancel={turn ? () => void runFollowupAction(turn.id, "cancel") : undefined} />;
             })}
           </ScrollView>
         </Animated.View> : null}
@@ -1930,7 +1992,7 @@ function ChatContent({ sessionId: routeSessionId, draft = null, onCreated, initi
         {!archived && coldResend.compactFirst ? <ComposerNotice icon="layers" text={t("chat.cache.compactQueued")} action={t("common.undo")} onAction={() => coldResend.setCompactFirst(false)} /> : null}
         {!archived && !coldResend.compactFirst && coldResend.notice ? <ComposerNotice icon="clock" text={t("chat.cache.cold", { tokens: formatTokenCount(coldResend.notice.contextTokens), cost: formatUsd(coldResend.notice.costUsd) })} action={t("chat.cache.compactFirst")} onAction={() => coldResend.setCompactFirst(true)} onDismiss={coldResend.dismiss} /> : null}
         {voice.partial || voice.error ? <VoiceStatusRow error={voice.error} partial={voice.partial} /> : null}
-        <ComposerInput onPasteImages={appendAttachments} menuSourceRef={composerMenuSourceRef} harnessSections={harnessMenuSections({ value: composerHarness, status: runtime.status, t, onSelect: setSelectedHarness, onRefresh: () => void runtime.refresh(), execution: executionMenu })} anchorRef={composerRef} measurementRef={composerMeasurementRef} attachmentMenuOpen={attachmentMenuOpen} modelMenuOpen={modelSelectorOpen} showHarnessPicker={!bot && runtime.status?.kind === "local"} harness={composerHarness} harnessMenuOpen={harnessMenuOpen} onHarnessPress={() => { freezeListForComposerMenu(); closeOverlay("model"); setOverlay("harness"); void runtime.refresh(); }} sendFeedback={sendFeedback} value={mentions.displayValue} onChangeText={changeComposerText} onSelectionChange={mentions.onSelectionChange} onFocusChange={handleComposerFocus} onSend={submit} onStop={sessionId ? () => void stopGeneration() : undefined} onAttach={() => { freezeListForComposerMenu(); closeOverlay("model"); closeOverlay("harness"); setOverlay("attachments"); }} attachmentActions={[
+        <ComposerInput onPasteImages={appendAttachments} menuSourceRef={composerMenuSourceRef} harnessSections={harnessMenuSections({ value: composerHarness, status: runtime.status, t, locale, onSelect: setSelectedHarness, onRefresh: () => void runtime.refresh(), execution: executionMenu })} anchorRef={composerRef} measurementRef={composerMeasurementRef} attachmentMenuOpen={attachmentMenuOpen} modelMenuOpen={modelSelectorOpen} showHarnessPicker={!bot && runtime.status?.kind === "local"} harness={composerHarness} harnessMenuOpen={harnessMenuOpen} onHarnessPress={() => { freezeListForComposerMenu(); closeOverlay("model"); setOverlay("harness"); void runtime.refresh(); }} sendFeedback={sendFeedback} value={mentions.displayValue} onChangeText={changeComposerText} onSelectionChange={mentions.onSelectionChange} onFocusChange={handleComposerFocus} onSend={submit} onStop={sessionId ? () => void stopGeneration() : undefined} onAttach={() => { freezeListForComposerMenu(); closeOverlay("model"); closeOverlay("harness"); setOverlay("attachments"); }} attachmentActions={[
           { icon: "camera", title: t("chat.attachment.camera"), onPress: () => void takePhoto() },
           { icon: "images", title: t("chat.attachment.photos"), onPress: () => void pickPhotos() },
           { icon: "paperclip", title: t("chat.attachment.file"), onPress: () => void pickAttachments() },
@@ -1989,11 +2051,19 @@ function ChatContent({ sessionId: routeSessionId, draft = null, onCreated, initi
  * `renderItem` keeps the row list's callback identity stable, so stream batches stop
  * re-rendering every mounted cell. The fallback matches the persisted turn process.
  */
-function LiveTurnProcess({ sessionId, turn, client, spaceId }: { sessionId: string; turn: SessionTurnRecord; client: CohubClient | null; spaceId: string }) {
+function LiveTurnProcess({ sessionId, turn, client, spaceId, backgroundCommands, stoppingIds, onStopCommand }: {
+  sessionId: string;
+  turn: SessionTurnRecord;
+  client: CohubClient | null;
+  spaceId: string;
+  backgroundCommands?: readonly TaskRunRecord[];
+  stoppingIds?: ReadonlySet<string>;
+  onStopCommand?: (runId: string) => void;
+}) {
   const stream = useSessionStream(sessionId);
   const thinking = thinkingBlocks(stream?.contentBlocks);
   if (stream?.turnId === turn.id && (stream.intermediateMessages.length > 0 || thinking.length > 0)) return <StreamingTurnProcess messages={stream.intermediateMessages} thinking={thinking} />;
-  return <TurnProcess turn={turn} client={client} spaceId={spaceId} />;
+  return <TurnProcess turn={turn} client={client} spaceId={spaceId} backgroundCommands={backgroundCommands} stoppingIds={stoppingIds} onStopCommand={onStopCommand} />;
 }
 
 function LiveReply({ sessionId, showStream, pending, processInRow, availableWidth }: { sessionId: string; showStream: boolean; pending: boolean; processInRow: boolean; availableWidth: number }) {
@@ -2036,7 +2106,7 @@ function recordedChatModel(turnsNewestFirst: readonly SessionTurnRecord[], messa
     const requestedLevel = requestedThinkingLevel(meta);
     return { provider, id, ...(typeof name === "string" && name.trim() ? { name: name.trim() } : {}), ...(requestedLevel ? { thinkingLevel: requestedLevel } : {}) };
   };
-  const turn = turnsNewestFirst.find((item) => isAgentTurn(item) && item.provider !== "generation");
+  const turn = turnsNewestFirst.find((item) => continuesSessionRequest(item) && item.provider !== "generation");
   if (turn) return turn.model ? selection(turn.provider || "cohub", turn.model, turn.meta) : null;
   const message = messages.findLast((item) => item.meta?.messageKind !== "generation_result" && item.provider !== "generation" && (Boolean(item.model) || item.role === "assistant"));
   return message?.model ? selection(message.provider || "cohub", message.model, message.meta) : null;

@@ -1,5 +1,38 @@
 import type { CohubClient, TaskRunRecord } from "@neta-art/cohub";
 
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+export function isCommandRunning(run: Pick<TaskRunRecord, "status">): boolean {
+  return run.status === "pending" || run.status === "running";
+}
+
+export function runCommandTermination(
+  run: Pick<TaskRunRecord, "taskType" | "status" | "result">,
+): "exited" | "aborted" | "timed_out" | null {
+  if (run.taskType !== "run_command" || run.status !== "completed") return null;
+  const reason = asRecord(asRecord(run.result)?.termination)?.reason;
+  return reason === "aborted" || reason === "timed_out" ? reason : "exited";
+}
+
+export function backgroundCommandToolCall(
+  run: Pick<TaskRunRecord, "taskType" | "payload">,
+): string | null {
+  if (run.taskType !== "run_command") return null;
+  const origin = asRecord(asRecord(asRecord(run.payload)?.data)?.origin);
+  return origin?.kind === "bash_tool_call" && typeof origin.toolCallId === "string"
+    ? origin.toolCallId
+    : null;
+}
+
+export function runCommandText(run: Pick<TaskRunRecord, "payload">): string {
+  const command = asRecord(asRecord(run.payload)?.data)?.command;
+  return typeof command === "string" ? command.trim() : "";
+}
+
 export function mergeTaskRuns(current: TaskRunRecord[], incoming: TaskRunRecord[]): TaskRunRecord[] {
   const byId = new Map(current.map((task) => [task.id, task]));
   for (const task of incoming) {

@@ -44,13 +44,75 @@ export function isSendQueueItem(item: FollowupQueueItem, message: MessageRecord)
   return item.key === message.id || item.sequence === message.meta?.turnSequence;
 }
 
-/** Server-side follow-ups waiting for the running turn to finish, excluding the turn currently streaming. */
+/** Queued follow-ups and steers live in the queue until they start. */
+export function isQueuedMessageTurn(turn: Pick<SessionTurnRecord, "status" | "intent">): boolean {
+  return turn.status === "queued" && (turn.intent === "followup" || turn.intent === "steer");
+}
+
+/** Server-side follow-ups and steers waiting for the running turn, excluding the turn currently streaming. */
 export function queuedFollowupTurns(turns: readonly SessionTurnRecord[], activeTurnId: string | null | undefined) {
   const active = turns.find((turn) => turn.id === activeTurnId && (turn.status === "queued" || turn.status === "running" || turn.status === "abort_requested")) ?? turns.find((turn) => turn.status === "running" || turn.status === "abort_requested");
   if (!active) return [];
   return turns
-    .filter((turn) => turn.status === "queued" && turn.intent === "followup" && turn.id !== active.id)
+    .filter((turn) => isQueuedMessageTurn(turn) && turn.id !== active.id)
     .sort((left, right) => left.sequence - right.sequence || left.createdAt.localeCompare(right.createdAt));
+}
+
+function metaRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+}
+
+/**
+ * Rebuilds a queued message as plain composer text when Stop returns it; returns null when
+ * attachments or viewport media mean the turn should stay in the queue instead.
+ */
+export function queuedTurnDraftText(turn: Pick<SessionTurnRecord, "userContent" | "userText" | "meta">): string | null {
+  const promptTemplate = metaRecord(turn.meta?.promptTemplate);
+  const skillUsage = metaRecord(turn.meta?.skillUsage);
+  const typed = typeof promptTemplate?.rawInput === "string"
+    ? promptTemplate.rawInput
+    : typeof skillUsage?.rawInput === "string"
+      ? skillUsage.rawInput
+      : null;
+  const content = turn.userContent ?? [];
+  if (content.length === 0) {
+    const fallback = (typed ?? turn.userText ?? "").trim();
+    return fallback || null;
+  }
+  const texts: string[] = [];
+  for (let index = 0; index < content.length; index += 1) {
+    const block = content[index]!;
+    const kind = block._meta?.attachmentKind;
+    if (kind === "viewport") {
+      // Viewport media cannot return; non-media viewport text is re-attached on send.
+      if (block.type !== "text") return null;
+      const contexts = Array.isArray(block._meta?.viewportContexts) ? block._meta.viewportContexts : [];
+      if (contexts.some((item) => metaRecord(item)?.kind === "media")) return null;
+      continue;
+    }
+    if (block.type === "shell_command") {
+      if (block.rawText.trim()) texts.push(block.rawText.trim());
+      continue;
+    }
+    if (block.type === "text") {
+      if (kind !== undefined) return null;
+      if (index === 0 && typed?.trim()) texts.push(typed.trim());
+      else if (block.text.trim()) texts.push(block.text.trim());
+      continue;
+    }
+    return null;
+  }
+  return texts.length > 0 ? texts.join("\n\n") : null;
+}
+
+/** Returned messages keep their order; the current draft goes last, unchanged. */
+export function joinReturnedDraft(returned: readonly string[], draft: string): string {
+  const parts = [...returned, draft].filter((part) => part.trim());
+  // A leading `!` turns the whole prompt into one shell command, so fence it once others follow.
+  if (parts.length > 1 && parts[0]!.trimStart().startsWith("!")) {
+    parts[0] = `\`\`\`\n${parts[0]!.trim()}\n\`\`\``;
+  }
+  return parts.join("\n\n");
 }
 
 export function followupPreviewText(turn: Pick<SessionTurnRecord, "userText"> & Partial<Pick<SessionTurnRecord, "userContent">>) {

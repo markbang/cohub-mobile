@@ -369,7 +369,7 @@ function SystemNoteRow({ block }: { block: Extract<ContentBlock, { type: "system
  * Compaction is runtime metadata, not a reply: it renders as a boundary card
  * (mirroring the Web "Context compacted" notice) instead of an empty bubble.
  */
-function CompactionNotice({ info }: { info: CompactionInfo }) {
+export function CompactionNotice({ info, canExpand = false, loading = false, onExpand }: { info: CompactionInfo; canExpand?: boolean; loading?: boolean; onExpand?: () => void }) {
   const theme = useAppTheme();
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
@@ -378,17 +378,29 @@ function CompactionNotice({ info }: { info: CompactionInfo }) {
   if (stats.summarizedMessageCount !== null) details.push(t("message.compaction.messages", { count: stats.summarizedMessageCount }));
   if (stats.tokensBefore !== null && stats.tokensAfter !== null) details.push(t("message.compaction.context", { before: formatTokenCount(stats.tokensBefore), after: formatTokenCount(stats.tokensAfter) }));
   const hasSummary = info.summary.length > 0;
+  const expandable = hasSummary || canExpand;
+  const toggle = () => {
+    setExpanded((value) => {
+      const next = !value;
+      if (next && !hasSummary) onExpand?.();
+      return next;
+    });
+  };
   return <View style={{ width: "100%", paddingHorizontal: 12, paddingVertical: 5 }}>
     <View className="overflow-hidden rounded-md border border-border bg-surface" style={{ borderCurve: "continuous" }}>
-      <Pressable accessibilityRole="button" accessibilityLabel={hasSummary ? t(expanded ? "message.compaction.collapse" : "message.compaction.expand") : t("message.compaction.title")} accessibilityState={{ expanded }} disabled={!hasSummary} onPress={() => setExpanded((value) => !value)} className="min-h-11 flex-row items-center gap-2 px-3 py-2 active:bg-surface-pressed">
+      <Pressable accessibilityRole="button" accessibilityLabel={expandable ? t(expanded ? "message.compaction.collapse" : "message.compaction.expand") : t("message.compaction.title")} accessibilityState={{ expanded }} disabled={!expandable} onPress={toggle} className="min-h-11 flex-row items-center gap-2 px-3 py-2 active:bg-surface-pressed">
         <AppIcon name="archive" size={16} tone="muted" />
         <Text className="text-caption text-fg-secondary font-semibold">{t("message.compaction.title")}</Text>
         {details.length > 0 ? <Text numberOfLines={1} className="text-micro font-semibold text-fg-muted flex-1 text-right">{details.join(" · ")}</Text> : <View className="flex-1" />}
-        {hasSummary ? <AppIcon name={expanded ? "chevron-down" : "chevron-right"} size={14} tone="faint" /> : null}
+        {expandable ? <AppIcon name={expanded ? "chevron-down" : "chevron-right"} size={14} tone="faint" /> : null}
       </Pressable>
-      {expanded && hasSummary ? <View className="border-t border-border" style={{ maxHeight: 320 }}>
+      {expanded && expandable ? <View className="border-t border-border" style={{ maxHeight: 320 }}>
         <ScrollView nestedScrollEnabled showsVerticalScrollIndicator contentContainerStyle={{ paddingHorizontal: 12, paddingVertical: 10 }}>
-          <EnrichedMarkdownText markdown={info.summary} markdownStyle={enrichedMarkdownStyle(theme, theme.colors.textSecondary, undefined, false, true)} selectable flavor="github" />
+          {hasSummary
+            ? <EnrichedMarkdownText markdown={info.summary} markdownStyle={enrichedMarkdownStyle(theme, theme.colors.textSecondary, undefined, false, true)} selectable flavor="github" />
+            : loading
+              ? <Loader accessibilityLabel={t("common.loading")} />
+              : <Text className="text-caption text-fg-muted">{t("turn.none")}</Text>}
         </ScrollView>
       </View> : null}
     </View>

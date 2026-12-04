@@ -1,4 +1,4 @@
-import type { ContentBlock, MessageRecord, SessionTurnRecord } from "@neta-art/cohub";
+import type { ContentBlock, MessageRecord, SessionTurnRecord, TaskRunRecord } from "@neta-art/cohub";
 import { PixelRatio, Platform, processColor } from "react-native";
 import { normalizeMarkdownStyle } from "react-native-enriched-markdown/src/normalizeMarkdownStyle";
 import type { TimelineAnimation, TimelineNode, TimelineTextStyle } from "@/modules/cohub-chat-timeline";
@@ -14,6 +14,7 @@ import { imageThumbnailUrl } from "@/src/data/media";
 import { messageMarkdownImages } from "@/src/data/message-links";
 import type { RelatedSessionView } from "@/src/data/related-sessions";
 import { isFailedSend } from "@/src/data/session-history";
+import { runCommandText } from "@/src/data/task-sync";
 import { changedFiles, diffRuns, summarizeToolCall, toolInputDetails, type DiffLine, type LineDelta } from "@/src/data/tool-call";
 import { speechIcon, speechLabelKey, type TurnSpeechPhase } from "@/src/data/turn-speech";
 import type { StreamView } from "@/src/data/types";
@@ -492,7 +493,12 @@ export function systemMessageNode(ctx: NodeContext, message: MessageRecord): Tim
   return { type: "view", style: { alignItems: "center", paddingHorizontal: 24, paddingVertical: 8 }, children: [text(message.text || ctx.t("chat.systemUpdate"), textStyle("caption", ctx.theme.colors.textFaint, { textAlign: "center" }))] };
 }
 
-export function compactionNode(ctx: NodeContext, key: string, info: CompactionInfo): TimelineNode {
+export function compactionNode(
+  ctx: NodeContext,
+  key: string,
+  info: CompactionInfo,
+  options: { canExpand?: boolean; loading?: boolean } = {},
+): TimelineNode {
   const { theme, t } = ctx;
   const id = `compaction:${key}`;
   const expanded = ctx.expanded.has(id);
@@ -501,27 +507,30 @@ export function compactionNode(ctx: NodeContext, key: string, info: CompactionIn
   if (stats.summarizedMessageCount !== null) details.push(t("message.compaction.messages", { count: stats.summarizedMessageCount }));
   if (stats.tokensBefore !== null && stats.tokensAfter !== null) details.push(t("message.compaction.context", { before: formatTokenCount(stats.tokensBefore), after: formatTokenCount(stats.tokensAfter) }));
   const hasSummary = info.summary.length > 0;
+  const expandable = hasSummary || Boolean(options.canExpand);
   return {
     type: "view", style: { width: "100%", paddingHorizontal: 12, paddingVertical: 5 },
     children: [{
       type: "view", style: { overflow: "hidden", borderRadius: theme.radius.md, borderWidth: 1, borderColor: color(theme.colors.border), backgroundColor: color(theme.colors.surface) },
       children: [
         {
-          type: "view", action: hasSummary ? "toggle" : undefined, payload: { id }, pressedBackgroundColor: color(theme.colors.surfacePressed), accessibilityRole: "button",
-          accessibilityLabel: hasSummary ? t(expanded ? "message.compaction.collapse" : "message.compaction.expand") : t("message.compaction.title"), accessibilityState: { expanded },
+          type: "view", action: expandable ? "toggle" : undefined, payload: { id }, pressedBackgroundColor: color(theme.colors.surfacePressed), accessibilityRole: "button",
+          accessibilityLabel: expandable ? t(expanded ? "message.compaction.collapse" : "message.compaction.expand") : t("message.compaction.title"), accessibilityState: { expanded },
           style: { minHeight: 44, flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 12, paddingVertical: 8 },
           children: [
             icon("archive", 16, theme.colors.textMuted),
             text(t("message.compaction.title"), textStyle("caption", theme.colors.textSecondary, { fontWeight: "600" })),
             details.length ? text(details.join(" · "), textStyle("micro", theme.colors.textMuted, { textAlign: "right" }), { numberOfLines: 1, style: { flex: 1 } }) : { type: "view", style: { flex: 1 } },
-            ...(hasSummary ? [chevron(ctx, id, expanded, 14)] : []),
+            ...(expandable ? [chevron(ctx, id, expanded, 14)] : []),
           ],
         },
-        ...(expanded && hasSummary ? [{
+        ...(expanded && expandable ? [{
           type: "scroll" as const, style: { maxHeight: COMPACTION_SUMMARY_MAX_HEIGHT, borderTopWidth: 1, borderColor: color(theme.colors.border) }, animations: disclosureMotion(ctx, id, true).contents,
           contentStyle: { paddingHorizontal: 12, paddingVertical: 10 },
-          // design-system: native timeline nodes take resolved colors; there is no className outside React views.
-          children: [markdown(ctx, info.summary, { color: theme.colors.textSecondary, onSurface: true })],
+          children: hasSummary
+            // design-system: native timeline nodes take resolved colors; there is no className outside React views.
+            ? [markdown(ctx, info.summary, { color: theme.colors.textSecondary, onSurface: true })]
+            : [{ type: "view" as const, style: { paddingVertical: 4, alignItems: "flex-start" as const }, children: [options.loading ? loader(ctx, theme.colors.textMuted) : text(t("turn.none"), textStyle("caption", theme.colors.textMuted))] }],
         }] : []),
       ],
     }],
@@ -595,6 +604,44 @@ export function streamingProcessNode(ctx: NodeContext, turnId: string, messages:
   if (thinking.length) children.push(...contentNodes(ctx, `${turnId}:thinking`, thinking, { width, active: true }));
   const process = turnProcessSummary(ctx.t, { hasSteps: messages.length > 0, steps: messages.length, tools, durationMs: null });
   return disclosure(ctx, `steps:${turnId}`, process.items, process.label, children);
+}
+
+/** Running background shell commands belonging to a Turn, with an inline Stop button. */
+export function backgroundCommandsNode(
+  ctx: NodeContext,
+  runs: readonly TaskRunRecord[],
+  stoppingIds: ReadonlySet<string>,
+): TimelineNode | null {
+  if (runs.length === 0) return null;
+  const { theme, t } = ctx;
+  return {
+    type: "view",
+    style: { paddingHorizontal: 16, paddingBottom: 4, gap: 4 },
+    children: runs.map((run): TimelineNode => {
+      const command = runCommandText(run) || run.id.slice(0, 8);
+      const stopping = stoppingIds.has(run.id);
+      return {
+        type: "view",
+        style: { minHeight: 32, flexDirection: "row", alignItems: "center", gap: 8 },
+        children: [
+          { type: "view", style: { width: 6, height: 6, borderRadius: 3, backgroundColor: color(theme.colors.accent) } },
+          text(`$ ${command}`, textStyle("caption", theme.colors.textMuted, { fontFamily: MONO_FAMILY }), { numberOfLines: 1, style: { flex: 1, minWidth: 0 } }),
+          text(stopping ? t("tool.command.stopping") : t("tool.command.running"), textStyle("micro", theme.colors.accent, { fontVariant: ["tabular-nums"] }), { numberOfLines: 1 }),
+          ...(stopping ? [] : [pressable({
+            action: "stopTask",
+            payload: { taskRunId: run.id },
+            accessibilityLabel: t("tool.command.stop"),
+            pressedBackgroundColor: color(theme.colors.surfacePressed),
+            style: { minHeight: 32, flexDirection: "row", alignItems: "center", gap: 4, borderRadius: theme.radius.sm, paddingHorizontal: 8 },
+            children: [
+              icon("stop", 11, theme.colors.textMuted),
+              text(t("tool.command.stop"), textStyle("micro", theme.colors.textSecondary, { fontWeight: "600" })),
+            ],
+          })]),
+        ],
+      };
+    }),
+  };
 }
 
 /** `Avatar`'s shape, for the other Bot's face on a message between Bots. */

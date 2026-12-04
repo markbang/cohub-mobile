@@ -9,7 +9,7 @@ import { turnStepsQuery } from "@/src/components/TurnProcess";
 import { isCatchUpArrival } from "@/src/components/use-chat-catch-up";
 import { useElapsedSeconds } from "@/src/components/use-elapsed";
 import { useRevealedStreamText } from "@/src/components/useRevealedStreamText";
-import { arrivalAnimations, assistantMessageNode, GALLERY_THUMB_RADIUS, botExchangeNode, botNoteNode, botPlacedNode, compactionNode, EMPTY_NODE, forkDividerNode, loadMoreNode, replyImagePaths, SEND_FLIGHT_EASING, sentByNode, sentFromNode, sentToNode, streamCardNode, streamingProcessNode, systemMessageNode, turnProcessNode, UNREAD_DIVIDER_PAD, unreadDividerNode, userMessageNode, type NodeContext, type StepsState } from "@/src/components/timeline/nodes";
+import { arrivalAnimations, assistantMessageNode, backgroundCommandsNode, GALLERY_THUMB_RADIUS, botExchangeNode, botNoteNode, botPlacedNode, compactionNode, EMPTY_NODE, forkDividerNode, loadMoreNode, replyImagePaths, SEND_FLIGHT_EASING, sentByNode, sentFromNode, sentToNode, streamCardNode, streamingProcessNode, systemMessageNode, turnProcessNode, UNREAD_DIVIDER_PAD, unreadDividerNode, userMessageNode, type NodeContext, type StepsState } from "@/src/components/timeline/nodes";
 import { answerBlocks, thinkingBlocks } from "@/src/data/chat-rendering";
 import { isDeliveredMessage } from "@/src/data/chat-read-state";
 import { messageRowKey } from "@/src/data/session-history";
@@ -17,7 +17,8 @@ import { BOT_BUBBLE_INSET, botExchange, botMessageSpace, botPlacements, botVoice
 import { CHAT_PAGE_THRESHOLD, CHAT_TAIL_LEAVE_THRESHOLD, CHAT_TAIL_THRESHOLD, chatTimelineSettledOffset } from "@/src/data/chat-scroll";
 import { isActiveTurnStatus } from "@/src/data/chat-stream";
 import { timelineRows, timelineTargetKey, visibleTimelineMessages, type TimelineRow } from "@/src/data/chat-timeline-rows";
-import { compactionFromMessage } from "@/src/data/compaction";
+import { compactionFromMessage, compactionFromTurn, isCompactionMessage, turnCompactionQuery, type CompactionInfo } from "@/src/data/compaction";
+import type { BackgroundCommandsState } from "@/src/data/use-background-commands";
 import { useAppSelector, useSessionStream } from "@/src/data/context";
 import { debugAlias, record as recordDebugEvent } from "@/src/data/debug-session";
 import { setImageViewerPayload, type ImageViewerOrigin, type ImageViewerRect } from "@/src/data/image-viewer";
@@ -40,6 +41,7 @@ const TARGET_POSITION = { viewPosition: 0.15, viewOffset: 8 };
 // label 8 pt below that, so the row top sits the divider's own padding above it.
 const UNREAD_OPEN_POSITION = { viewPosition: 0, viewOffset: edgeChrome.topFade + 8 - UNREAD_DIVIDER_PAD };
 const IDLE_STEPS: StepsState = { status: "idle", content: null, error: null };
+const EMPTY_SET: ReadonlySet<string> = new Set();
 const ROWS_RETRY_MAX_MS = 1000;
 const SCROLL_LOG_MS = 250;
 
@@ -93,6 +95,8 @@ type Props = {
   onSpeak: (turnId: string) => void;
   onRetry: (message: MessageRecord) => void;
   onDiscard: (message: MessageRecord) => void;
+  backgroundCommands?: BackgroundCommandsState;
+  onStopCommand?: (taskRunId: string) => void;
   onFork: (message: MessageRecord) => void;
   onLoadOlder: () => void;
   onLoadNewer: () => void;
@@ -179,16 +183,22 @@ export const NativeChatTimeline = forwardRef<NativeChatTimelineHandle, Props>(fu
   const streaming = Boolean(props.liveStream && stream && (liveStatus === "pending" || liveStatus === "streaming"));
   const elapsed = useElapsedSeconds(streaming ? streamStartedAt : null, streaming || (!(props.liveStream && stream) && pendingReply));
 
+  const liveCompactionTurnId = useMemo(
+    () => (stream?.turnId && stream.intermediateMessages.some(isCompactionMessage) ? stream.turnId : null),
+    [stream?.intermediateMessages, stream?.turnId],
+  );
+
   const rows = useMemo(() => timelineRows({
     messages,
     turnsBySequence,
     forkSequence: forkOrigin?.sequence ?? null,
     replyAnchor,
     streamTurnId,
+    liveCompactionTurnId,
     isActiveTurn: (turn) => isActiveTurnStatus(turn.status),
     hasMoreOlder: props.hasMoreOlder,
     hasMoreNewer: props.hasMoreNewer,
-  }), [forkOrigin?.sequence, messages, props.hasMoreNewer, props.hasMoreOlder, replyAnchor, streamTurnId, turnsBySequence]);
+  }), [forkOrigin?.sequence, liveCompactionTurnId, messages, props.hasMoreNewer, props.hasMoreOlder, replyAnchor, streamTurnId, turnsBySequence]);
   const rowsRef = useRef<TimelineRow[]>(rows);
   rowsRef.current = rows;
 
@@ -232,6 +242,20 @@ export const NativeChatTimeline = forwardRef<NativeChatTimelineHandle, Props>(fu
     stepsByTurn.set(turn.id, { status: query.data ? "ready" : query.error && !query.isFetching ? "error" : "loading", content: query.data ?? null, error: query.error?.message ?? null });
   });
   const stepsSignature = expandedTurns.map((turn) => `${turn.id}:${stepsByTurn.get(turn.id)?.status}:${stepsByTurn.get(turn.id)?.content?.length ?? -1}`).join("|");
+
+  const expandedCompactions = useMemo(() => [...expanded].flatMap((id) => {
+    if (!id.startsWith("compaction:turn-compaction:")) return [];
+    const turn = turnsById.get(id.slice("compaction:turn-compaction:".length));
+    return turn?.intermediateIndex?.messagesObjectKey ? [turn] : [];
+  }), [expanded, turnsById]);
+  const compactionQueries = useQueries({ queries: expandedCompactions.map((turn) => ({ ...turnCompactionQuery(client, spaceId, turn), enabled: Boolean(client) })) });
+  const compactionByTurn = new Map<string, { info: CompactionInfo | null; loading: boolean }>();
+  expandedCompactions.forEach((turn, index) => {
+    const query = compactionQueries[index];
+    if (!query) return;
+    compactionByTurn.set(turn.id, { info: query.data ?? null, loading: query.isFetching });
+  });
+  const compactionSignature = expandedCompactions.map((turn) => `${turn.id}:${compactionByTurn.get(turn.id)?.loading}:${compactionByTurn.get(turn.id)?.info?.summary.length ?? -1}`).join("|");
 
   const ctx = useMemo<NodeContext>(() => ({ theme, t, width: rowWidth, fontScale, reducedMotion: props.reducedMotion, expanded, toggles }), [expanded, fontScale, props.reducedMotion, rowWidth, t, theme, toggles]);
   const cacheRef = useRef(new Map<string, Cached>());
@@ -350,17 +374,39 @@ export const NativeChatTimeline = forwardRef<NativeChatTimelineHandle, Props>(fu
             build([forkOrigin?.ref, view], () => ({ type: "fork", node: forkOrigin && view ? forkDividerNode(ctx, forkOrigin.ref, view, displaySessionTitle) : null }));
             break;
           }
+          case "turnCompaction": {
+            const turn = row.turn;
+            const sig = expandedIn(expanded, [row.key]);
+            const loaded = compactionByTurn.get(turn.id);
+            const liveMessages = stream?.turnId === turn.id ? stream.intermediateMessages : undefined;
+            const info = loaded?.info ?? compactionFromTurn(turn, liveMessages);
+            const loading = Boolean(loaded?.loading);
+            const canExpand = Boolean(info && (info.summary.length > 0 || (turn.intermediateIndex?.messagesObjectKey && client)));
+            build([turn, sig, info?.summary ?? "", loading, canExpand], () => ({
+              type: "compaction",
+              node: info ? compactionNode(ctx, row.key, info, { canExpand, loading }) : null,
+            }));
+            break;
+          }
           case "process": {
             const turn = row.turn;
             const sig = expandedIn(expanded, [turn.id]);
             const thinking = row.live && stream?.turnId === turn.id ? thinkingBlocks(stream.contentBlocks) : [];
+            const runningCommands = props.backgroundCommands?.runningByTurn.get(turn.id) ?? [];
+            const stoppingIds = props.backgroundCommands?.stoppingIds ?? EMPTY_SET;
+            const bgSig = runningCommands.map((run) => `${run.id}:${run.status}:${stoppingIds.has(run.id)}`).join("|");
+            const combine = (processNode: TimelineNode | null): TimelineNode | null => {
+              const commandsNode = backgroundCommandsNode(ctx, runningCommands, stoppingIds);
+              if (processNode && commandsNode) return { type: "view", children: [processNode, commandsNode] };
+              return processNode ?? commandsNode;
+            };
             if (row.live && stream?.turnId === turn.id && (stream.intermediateMessages.length > 0 || thinking.length > 0)) {
               // Collapsed, only the step count shows, so token batches do not touch this row.
               const open = expanded.has(`steps:${turn.id}`);
-              build([stream.intermediateMessages, open ? stream.contentBlocks : thinking.length > 0, sig, "live"], () => ({ type: "process", node: streamingProcessNode(ctx, turn.id, stream.intermediateMessages, thinking) }));
+              build([stream.intermediateMessages, open ? stream.contentBlocks : thinking.length > 0, sig, bgSig, "live"], () => ({ type: "process", node: combine(streamingProcessNode(ctx, turn.id, stream.intermediateMessages, thinking)) }));
             } else {
               const steps = stepsByTurn.get(turn.id) ?? IDLE_STEPS;
-              build([turn, sig, steps.status, steps.content, Boolean(client)], () => ({ type: "process", node: turnProcessNode(ctx, turn, steps, Boolean(client)) }));
+              build([turn, sig, steps.status, steps.content, Boolean(client), bgSig], () => ({ type: "process", node: combine(turnProcessNode(ctx, turn, steps, Boolean(client))) }));
             }
             break;
           }
@@ -388,9 +434,9 @@ export const NativeChatTimeline = forwardRef<NativeChatTimelineHandle, Props>(fu
     if (built.candidate !== deliveredRef.current) built = buildSpecs(built.candidate);
     deliveredRef.current = built.candidate;
     return { keys: built.keys, rows: built.rows };
-    // `stepsByTurn` is summarized by `stepsSignature`; `ctx` by its parts in `base`.
+    // `stepsByTurn` is summarized by `stepsSignature`; `compactionByTurn` by `compactionSignature`; `ctx` by its parts in `base`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rows, unreadMessageId, ctx, bot, botPeers, noteWriter, expanded, copiedKey, flight, forkingTurnId, retryDisabled, arrivalBaseline, relatedView, stream, pacedText, pendingReply, elapsed, stepsSignature, props.loadingOlder, props.loadingNewer, props.liveStream, client, spaceId, forkOrigin, turnsById, sandboxImages, speechEnabled, speechState]);
+  }, [rows, unreadMessageId, ctx, bot, botPeers, noteWriter, expanded, copiedKey, flight, forkingTurnId, retryDisabled, arrivalBaseline, relatedView, stream, pacedText, pendingReply, elapsed, stepsSignature, compactionSignature, props.backgroundCommands?.runningByTurn, props.backgroundCommands?.stoppingIds, props.loadingOlder, props.loadingNewer, props.liveStream, client, spaceId, forkOrigin, turnsById, sandboxImages, speechEnabled, speechState]);
 
   // Only descriptions whose identity changed cross the bridge.
   const sentRef = useRef(new Map<string, TimelineRowSpec>());
@@ -452,7 +498,7 @@ export const NativeChatTimeline = forwardRef<NativeChatTimelineHandle, Props>(fu
     return node ? { x: offset.x + node.x, y: offset.y + node.y - lift, width: node.width, height: node.height } : null;
   }, []);
 
-  const { onCopy, onRetry, onDiscard, onFork, onSpeak, onOpenRelated, onOpenBot, onLoadOlder, onLoadNewer } = props;
+  const { onCopy, onRetry, onDiscard, onFork, onSpeak, onOpenRelated, onOpenBot, onLoadOlder, onLoadNewer, onStopCommand } = props;
   const handleAction = useCallback(({ nativeEvent }: { nativeEvent: { key: string | null; action: string; nodeId: string | null; payload: Record<string, unknown> | null } }) => {
     const { key, action, nodeId, payload } = nativeEvent;
     const row = key ? rowsRef.current.find((item) => item.key === key) : undefined;
@@ -493,6 +539,9 @@ export const NativeChatTimeline = forwardRef<NativeChatTimelineHandle, Props>(fu
       case "openBot":
         if (typeof payload?.spaceId === "string") onOpenBot?.(payload.spaceId);
         return;
+      case "stopTask":
+        if (typeof payload?.taskRunId === "string") onStopCommand?.(payload.taskRunId);
+        return;
       case "loadOlder":
         onLoadOlder();
         return;
@@ -525,7 +574,7 @@ export const NativeChatTimeline = forwardRef<NativeChatTimelineHandle, Props>(fu
         }
         return;
     }
-  }, [measureInWindow, onCopy, onDiscard, onFork, onSpeak, onLoadNewer, onLoadOlder, onOpenBot, onOpenRelated, onRetry, openLink, router, sessionId]);
+  }, [measureInWindow, onCopy, onDiscard, onFork, onSpeak, onLoadNewer, onLoadOlder, onOpenBot, onOpenRelated, onRetry, onStopCommand, openLink, router, sessionId]);
 
   useImperativeHandle(ref, () => ({
     scrollToEnd: (animated) => { void nativeRef.current?.scrollToEnd(animated); },

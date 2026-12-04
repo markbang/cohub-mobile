@@ -1,4 +1,5 @@
 import type { MessageRecord, SessionTurnRecord } from "@neta-art/cohub";
+import { turnCompactionCount } from "./compaction";
 import { messageRowKey, turnSequenceForMessage } from "./session-history";
 
 /**
@@ -14,6 +15,7 @@ export type TimelineRow =
   | { kind: "message"; key: string; owner: string; message: MessageRecord; index: number }
   | { kind: "process"; key: string; owner: string; turn: SessionTurnRecord; live: boolean }
   | { kind: "sentTo"; key: string; owner: string; turn: SessionTurnRecord }
+  | { kind: "turnCompaction"; key: string; owner: string; turn: SessionTurnRecord }
   | { kind: "live"; key: "live"; owner: string | null; processInRow: boolean }
   | { kind: "fork"; key: "fork"; owner: string };
 
@@ -24,13 +26,15 @@ export type TimelineRowsInput = {
   forkSequence: number | null;
   replyAnchor: string | null;
   streamTurnId: string | null;
+  /** Turn id that emitted a live compaction message before settling. */
+  liveCompactionTurnId?: string | null;
   isActiveTurn: (turn: SessionTurnRecord) => boolean;
   hasMoreOlder: boolean;
   hasMoreNewer: boolean;
 };
 
 export function timelineRows(input: TimelineRowsInput): TimelineRow[] {
-  const { messages, turnsBySequence, forkSequence, replyAnchor, streamTurnId } = input;
+  const { messages, turnsBySequence, forkSequence, replyAnchor, streamTurnId, liveCompactionTurnId = null } = input;
   const rows: TimelineRow[] = [];
   if (input.hasMoreOlder) rows.push({ kind: "older", key: "older", owner: null });
   messages.forEach((message, index) => {
@@ -46,7 +50,15 @@ export function timelineRows(input: TimelineRowsInput): TimelineRow[] {
     }
     if (message.id === replyAnchor) rows.push({ kind: "live", key: "live", owner, processInRow: Boolean(turns?.some((turn) => turn.id === streamTurnId)) });
     const next = messages[index + 1];
-    if (forkSequence !== null && sequence === forkSequence && (next ? turnSequenceForMessage(next) : null) !== sequence) rows.push({ kind: "fork", key: "fork", owner });
+    const endsTurn = sequence !== null && (next ? turnSequenceForMessage(next) : null) !== sequence;
+    if (endsTurn) {
+      for (const turn of turnsBySequence.get(sequence) ?? []) {
+        if (turn.intent !== "compact" && (turnCompactionCount(turn) > 0 || turn.id === liveCompactionTurnId)) {
+          rows.push({ kind: "turnCompaction", key: `turn-compaction:${turn.id}`, owner, turn });
+        }
+      }
+    }
+    if (forkSequence !== null && sequence === forkSequence && endsTurn) rows.push({ kind: "fork", key: "fork", owner });
   });
   if (input.hasMoreNewer) rows.push({ kind: "newer", key: "newer", owner: null });
   if (messages.length === 0) rows.push({ kind: "live", key: "live", owner: null, processInRow: false });

@@ -1,4 +1,4 @@
-import type { PromptTemplateCatalogEntry, SkillCatalogEntry } from "@neta-art/cohub";
+import type { HarnessCommand, PromptTemplateCatalogEntry, SkillCatalogEntry } from "@neta-art/cohub";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { TextInput } from "react-native";
 import { useAppActions } from "@/src/data/context";
@@ -28,11 +28,13 @@ type Catalog = {
  * expands `/name` and `/skill:name` when the turn starts — so this hook only
  * loads the two catalogs and keeps the menu state.
  */
-export function useComposerSlashCommands({ value, onChange, spaceId, composer }: {
+export function useComposerSlashCommands({ value, onChange, spaceId, composer, harnessCommands, harnessGroup }: {
   value: string;
   onChange: (markup: string) => void;
   spaceId: string | null;
   composer: { current: { input: TextInput | null } };
+  harnessCommands?: readonly HarnessCommand[];
+  harnessGroup?: string;
 }) {
   const { client } = useAppActions();
   const [focused, setFocused] = useState(false);
@@ -65,13 +67,20 @@ export function useComposerSlashCommands({ value, onChange, spaceId, composer }:
 
   const menu = useMemo<SlashCommandMenuState | null>(() => {
     if (!open || !trigger) return null;
+    const items = selectSlashCommandItems({
+      prompts: scoped?.prompts ?? [],
+      skills: scoped?.skills ?? [],
+      harnessCommands,
+      harnessGroup,
+      query: trigger.query,
+    });
     return {
       query: trigger.query,
-      items: selectSlashCommandItems({ prompts: scoped?.prompts ?? [], skills: scoped?.skills ?? [], query: trigger.query }),
-      loading: loading || scoped === null,
+      items,
+      loading: (loading || scoped === null) && items.length === 0,
       failed,
     };
-  }, [failed, loading, open, scoped, trigger]);
+  }, [failed, harnessCommands, harnessGroup, loading, open, scoped, trigger]);
 
   const select = useCallback((item: SlashCommandItem) => {
     const current = valueRef.current;

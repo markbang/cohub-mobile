@@ -3,18 +3,22 @@ import { useLocalSearchParams, useRouter } from "expo-router";
 import { useMemo, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { GenerationBlock } from "@/src/components/GenerationOutput";
+import { useToast } from "@/src/components/Toast";
 import { useAppActions } from "@/src/data/context";
 import { useScreenQuery } from "@/src/data/query";
+import { isCommandRunning, runCommandTermination, runCommandText } from "@/src/data/task-sync";
 import { useSpaceRealtime } from "@/src/data/use-space-realtime";
 import { useTranslation } from "@/src/i18n";
-import { AppIcon, Bone, Screen, Skeleton, StatusPill, TopBar } from "@/src/ui";
+import { AppIcon, Bone, PrimaryButton, Screen, Skeleton, StatusPill, TopBar } from "@/src/ui";
 import { formatRelativeTime } from "@/src/utils";
 
 export default function TaskScreen() {
   const { taskId } = useLocalSearchParams<{ taskId: string }>();
   const router = useRouter();
   const { t } = useTranslation();
+  const showToast = useToast();
   const { client } = useAppActions();
+  const [stopping, setStopping] = useState(false);
   const detailQuery = useScreenQuery({
     queryKey: [`task:${taskId}`],
     queryFn: (): Promise<TaskRunDetailResponse> => client!.tasks.get(taskId),
@@ -51,6 +55,38 @@ export default function TaskScreen() {
   }, [detail]);
   const output = generationOutput(detail?.run.result);
   const run = detail?.run;
+  const termination = run ? runCommandTermination(run) : null;
+  const command = run?.taskType === "run_command" ? runCommandText(run) : "";
+  const canStopCommand = Boolean(run && run.taskType === "run_command" && isCommandRunning(run) && client);
+  const statusLabel = termination === "aborted"
+    ? t("task.status.stopped")
+    : termination === "timed_out"
+      ? t("task.status.timedOut")
+      : run?.status ?? "unknown";
+  const statusTone = termination === "aborted" || termination === "timed_out"
+    ? "neutral"
+    : run?.status === "failed"
+      ? "danger"
+      : run?.status === "running" || run?.status === "pending"
+        ? "warning"
+        : "success";
+
+  const handleStopCommand = async () => {
+    if (!client || !run || stopping) return;
+    setStopping(true);
+    try {
+      await client.tasks.stop(run.id);
+      void detailQuery.refetch();
+    } catch (caught) {
+      showToast({
+        title: t("tool.command.stopFailed"),
+        message: caught instanceof Error ? caught.message : undefined,
+        tone: "danger",
+      });
+    } finally {
+      setStopping(false);
+    }
+  };
   
   return <Screen>
     <TopBar title={t("task.title")} onBack={() => router.back()} />
@@ -58,13 +94,24 @@ export default function TaskScreen() {
       {error ? <Text className="text-body text-danger">{error}</Text> : !detail ? <TaskSkeleton /> : (
         <>
           <View className="gap-3">
-            <View className="flex-row items-center justify-between">
-              <Text className="text-headline font-semibold text-fg">{sentenceCase(run?.taskType.replaceAll("_", " ") ?? "")}</Text>
-              <StatusPill 
-                label={run?.status ?? "unknown"} 
-                tone={run?.status === "failed" ? "danger" : run?.status === "running" || run?.status === "pending" ? "warning" : "success"} 
-              />
+            <View className="flex-row items-center justify-between gap-2">
+              <Text className="text-headline font-semibold text-fg flex-1">{sentenceCase(run?.taskType.replaceAll("_", " ") ?? "")}</Text>
+              <StatusPill label={statusLabel} tone={statusTone} />
             </View>
+            {command ? (
+              <View className="rounded-sm bg-surface px-3 py-2">
+                <Text selectable className="text-caption text-fg-secondary" style={{ fontFamily: "SpaceMono" }}>$ {command}</Text>
+              </View>
+            ) : null}
+            {canStopCommand ? (
+              <PrimaryButton
+                variant="danger"
+                icon="stop"
+                label={stopping ? t("tool.command.stopping") : t("tool.command.stop")}
+                loading={stopping}
+                onPress={() => void handleStopCommand()}
+              />
+            ) : null}
             
             <View className="gap-2">
               <InfoRow icon="clock" label={t("task.created")} value={formatRelativeTime(run?.createdAt ?? "")} />
