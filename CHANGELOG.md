@@ -1,5 +1,18 @@
 # Changelog
 
+## [2.3.20](https://github.com/markbang/cohub-mobile/compare/v2.3.19...v2.3.20) (2026-12-04)
+
+
+### Features
+
+* adopt @neta-art/cohub 13.37.0 and recent Cohub updates ([0c82a79](https://github.com/markbang/cohub-mobile/commit/0c82a79ac16cfd43ccdbf4bbc34f200ceafd9a6a))
+
+
+### Fixes
+
+* **ui:** keep selected filter chip labels on one line ([3e072b1](https://github.com/markbang/cohub-mobile/commit/3e072b1634418083925c7d576525106229f1f328))
+* **web:** declare worklet-captured sheet panels before sheetMorphFrame ([#305](https://github.com/markbang/cohub-mobile/issues/305)) ([f4df2f1](https://github.com/markbang/cohub-mobile/commit/f4df2f1eccb07eec8783caee547e02580960bd6e))
+
 ## [2.3.19](https://github.com/markbang/cohub-mobile/compare/v2.3.18...v2.3.19) (2026-12-02)
 
 
