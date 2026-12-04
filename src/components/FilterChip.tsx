@@ -144,7 +144,8 @@ function GroupedChip({ label, icon, suffix, suffixLabel, selected, onPress, grou
           <Animated.View className="flex-row items-center justify-center gap-2" style={plainStyle}>
             <ChipContent label={label} icon={icon} suffix={suffix} onAccent={false} />
           </Animated.View>
-          <Animated.View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants" className="absolute inset-0 flex-row items-center justify-center gap-2 px-4 py-1" style={accentStyle}>
+          {/* Centered across the full capsule width (without re-applying px-4) so Android pixel rounding never wraps short labels like "All". */}
+          <Animated.View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants" className="absolute inset-0 flex-row items-center justify-center gap-2" style={accentStyle}>
             <ChipContent label={label} icon={icon} suffix={suffix} onAccent />
           </Animated.View>
         </View>

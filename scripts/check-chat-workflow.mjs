@@ -1266,6 +1266,7 @@ for (const [tab, component, expectedRequests] of [
     assert.equal([...classes(surface)].some((name) => name.startsWith("bg-")), false, "a placed chip leaves its capsule to the group");
     const accent = chromeNodes(surface).find((node) => node.props?.accessibilityElementsHidden);
     assert.equal(accent?.props.importantForAccessibility, "no-hide-descendants", "the accent label is drawn once for sight, not read twice");
+    assert.equal([...classes(accent)].some((name) => /^px-/.test(name)), false, "the accent overlay centers across the full capsule so subpixel rounding on Android never wraps short labels");
   }
 }
 
