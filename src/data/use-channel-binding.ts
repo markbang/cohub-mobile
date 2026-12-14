@@ -18,12 +18,12 @@ export function useChannelBinding(client: CohubClient | null, channel: Connectio
   const saveError = saveState.status === "failed" ? saveState.message : null;
   const loadError = !client ? t("settings.channels.connect") : spacesQuery.error ? spacesQuery.error.message || t("settings.channels.bindingError") : null;
 
-  const save = async (spaceId: string): Promise<void> => {
+  const save = async (spaceId: string, repository?: string): Promise<void> => {
     if (!client || saving) return;
     setSaveState({ status: "saving" });
     try {
       if (channel.channels.length) await client.connections.removeChannel(channel.id, spaceId);
-      else await client.space(spaceId).channels.bind(channel.id);
+      else await client.space(spaceId).channels.bind(channel.id, repository ? { scope: [repository] } : undefined);
       void queryClient.invalidateQueries({ queryKey: ["channels"] });
       setSaveState({ status: "idle" });
       onChanged();

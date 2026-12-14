@@ -1,265 +1,114 @@
-import { translate } from "@/src/i18n/core";
 import { fromUint8Array } from "js-base64";
 import { requestRecordingPermissionsAsync, useAudioStream } from "expo-audio";
+import { randomUUID } from "expo-crypto";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Platform } from "react-native";
 import { config } from "@/src/config";
+import { createDictationQueue } from "@/src/data/dictation-queue";
+import { translate } from "@/src/i18n/core";
 
 type VoiceCallbacks = {
   getAccessToken: () => Promise<string | null>;
   onFinal: (text: string) => void;
 };
-
-/** `starting` lasts until the in-flight `start` settles, even when `stop` lands during it. */
 type VoicePhase = "idle" | "starting" | "recording";
 
-type VoiceMessage = {
-  type?: string;
-  payload?: { text?: unknown; message?: unknown };
-};
-
-function voiceUrl() {
-  return config.gatewayOrigin.replace(/\/ws$/, "/asr/ws");
-}
-
-function asText(value: unknown) {
-  return typeof value === "string" ? value : "";
-}
-
-function voiceErrorMessage(error: unknown, fallback = translate("voice.failed")) {
+function voiceErrorMessage(error: unknown) {
   const message = error instanceof Error ? error.message.trim() : "";
-  if (/AudioStream|shared object|already released|cannot be cast/i.test(message)) {
-    return translate("voice.becameUnavailable");
-  }
-  return message || fallback;
+  if (/AudioStream|shared object|already released|cannot be cast/i.test(message)) return translate("voice.becameUnavailable");
+  return message || translate("voice.serviceUnavailable");
 }
 
-/** expo-audio streams no microphone audio in the browser, so dictation exists only in the native apps. */
 export const voiceInputAvailable = Platform.OS !== "web";
 
 export function useNativeVoiceInput({ getAccessToken, onFinal }: VoiceCallbacks) {
-  const socketRef = useRef<WebSocket | null>(null);
-  const onFinalRef = useRef(onFinal);
-  const waitingRef = useRef<((message: VoiceMessage) => void) | null>(null);
-  const stopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const streamStopRequestedRef = useRef(false);
-  const streamOwnerRef = useRef<number | null>(null);
-  const operationRef = useRef(0);
-  const mountedRef = useRef(true);
-  // Guards read the ref: a second tap can land before the render that shows the new phase.
-  const phaseRef = useRef<VoicePhase>("idle");
-  const [phase, setPhaseState] = useState<VoicePhase>("idle");
+  const callbacks = useRef({ getAccessToken, onFinal });
+  useEffect(() => { callbacks.current = { getAccessToken, onFinal }; }, [getAccessToken, onFinal]);
+  const owner = useRef<string | null>(null);
+  const live = useRef(false);
+  const starting = useRef(false);
+  const mounted = useRef(true);
+  const [phase, setPhase] = useState<VoicePhase>("idle");
   const [partial, setPartial] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const queueRef = useRef<ReturnType<typeof createDictationQueue> | null>(null);
   const { stream } = useAudioStream({
-    sampleRate: 16_000,
-    channels: 1,
-    encoding: "int16",
+    sampleRate: 16_000, channels: 1, encoding: "int16",
     onBuffer: (buffer) => {
-      const socket = socketRef.current;
-      if (!socket || socket.readyState !== WebSocket.OPEN) return;
-      socket.send(JSON.stringify({
-        type: "asr.audio",
-        payload: { audio: fromUint8Array(new Uint8Array(buffer.data)) },
-      }));
+      if (owner.current) queueRef.current?.audio(owner.current, fromUint8Array(new Uint8Array(buffer.data)));
     },
   });
 
+  const release = useCallback((id: string) => {
+    if (owner.current !== id) return;
+    owner.current = null;
+    if (live.current) {
+      live.current = false;
+      try { stream.stop(); } catch (cause) { setError(voiceErrorMessage(cause)); }
+    }
+    setPartial("");
+    setPhase("idle");
+  }, [stream]);
+
   useEffect(() => {
-    onFinalRef.current = onFinal;
-  }, [onFinal]);
-
-  const setPhase = useCallback((next: VoicePhase) => {
-    phaseRef.current = next;
-    if (mountedRef.current) setPhaseState(next);
-  }, []);
-
-  const endRecording = useCallback(() => {
-    if (phaseRef.current === "recording") setPhase("idle");
-  }, [setPhase]);
-
-  const endStarting = useCallback(() => {
-    if (phaseRef.current === "starting") setPhase("idle");
-  }, [setPhase]);
-
-  const closeSocket = useCallback(() => {
-    waitingRef.current = null;
-    if (stopTimerRef.current) clearTimeout(stopTimerRef.current);
-    stopTimerRef.current = null;
-    const socket = socketRef.current;
-    socketRef.current = null;
-    if (socket && socket.readyState !== WebSocket.CLOSED) socket.close(1000, "voice stopped");
-  }, []);
-
-  const stopOwnedStream = useCallback(
-    (owner: number) => {
-      if (streamOwnerRef.current !== owner) return;
-      streamOwnerRef.current = null;
-      streamStopRequestedRef.current = true;
-      try {
-        stream.stop();
-      } catch (caught) {
-        if (mountedRef.current) setError(voiceErrorMessage(caught, translate("voice.stoppedUnexpectedly")));
-      }
-    },
-    [stream],
-  );
-
-  const stopStream = useCallback(() => {
-    if (streamStopRequestedRef.current) return;
-    streamStopRequestedRef.current = true;
-    const owner = streamOwnerRef.current;
-    if (owner !== null) stopOwnedStream(owner);
-  }, [stopOwnedStream]);
+    const queue = createDictationQueue({
+      connect: () => new WebSocket(config.gatewayOrigin.replace(/\/ws$/, "/asr/ws")),
+      token: () => callbacks.current.getAccessToken(),
+      partial: (id, text) => { if (owner.current === id) setPartial(text); },
+      final: (text) => callbacks.current.onFinal(text),
+      done: release,
+      fail: (cause) => {
+        if (owner.current) release(owner.current);
+        setError(voiceErrorMessage(cause));
+      },
+    });
+    mounted.current = true;
+    queueRef.current = queue;
+    return () => {
+      mounted.current = false;
+      owner.current = null;
+      live.current = false;
+      queueRef.current = null;
+      queue.close();
+      // Expo releases its shared stream on unmount; stopping it here races that release.
+    };
+  }, [release]);
 
   const start = useCallback(async () => {
-    if (phaseRef.current !== "idle" || streamOwnerRef.current !== null) return;
-
-    const operation = operationRef.current + 1;
-    operationRef.current = operation;
+    const queue = queueRef.current;
+    if (!queue || owner.current || starting.current) return;
+    const id = randomUUID();
+    starting.current = true;
+    owner.current = id;
     setPhase("starting");
-    // A prior stop may still have a delayed server close callback. Clear both
-    // the timer and socket before assigning this operation's connection.
-    closeSocket();
-    streamStopRequestedRef.current = false;
-    const isCurrent = () => mountedRef.current && operationRef.current === operation;
     setError(null);
-
     try {
       const permission = await requestRecordingPermissionsAsync();
+      if (owner.current !== id) return;
       if (!permission.granted) throw new Error(translate("voice.micPermission"));
-      const token = await getAccessToken();
-      if (!isCurrent()) return;
-      if (!token) throw new Error(translate("voice.signIn"));
-
-      const socket = new WebSocket(voiceUrl());
-      socketRef.current = socket;
-      const waitFor = (expected: string) => new Promise<VoiceMessage>((resolve, reject) => {
-        waitingRef.current = (message) => {
-          if (!isCurrent() || socketRef.current !== socket) return;
-          if (message.type === expected) {
-            waitingRef.current = null;
-            resolve(message);
-          } else if (message.type === "asr.error") {
-            waitingRef.current = null;
-            reject(new Error(asText(message.payload?.message) || translate("voice.failed")));
-          }
-        };
-        socket.onerror = () => {
-          waitingRef.current = null;
-          reject(new Error(translate("voice.serviceUnavailable")));
-        };
-        socket.onclose = () => {
-          waitingRef.current = null;
-          reject(new Error(translate("voice.connectionClosed")));
-          if (isCurrent()) {
-            stopStream();
-            endRecording();
-          }
-        };
-      });
-
-      await new Promise<void>((resolve, reject) => {
-        socket.onopen = () => resolve();
-        socket.onerror = () => reject(new Error(translate("voice.serviceUnavailable")));
-        socket.onclose = () => reject(new Error(translate("voice.connectionClosed")));
-      });
-      if (!isCurrent()) return;
-
-      socket.onmessage = (event) => {
-        if (!isCurrent() || socketRef.current !== socket) return;
-        let message: VoiceMessage;
-        try {
-          message = JSON.parse(String(event.data)) as VoiceMessage;
-        } catch {
-          setError(translate("voice.invalidData"));
-          return;
-        }
-        if (waitingRef.current) {
-          waitingRef.current(message);
-          return;
-        }
-        const text = asText(message.payload?.text);
-        if (message.type === "asr.partial") setPartial(text);
-        if (message.type === "asr.final") {
-          setPartial("");
-          if (text.trim()) onFinalRef.current(text.trim());
-        }
-        if (message.type === "asr.done") {
-          setPartial("");
-          stopStream();
-          endRecording();
-          closeSocket();
-        }
-        if (message.type === "asr.error") {
-          setError(asText(message.payload?.message) || translate("voice.failed"));
-          stopStream();
-          endRecording();
-          closeSocket();
-        }
-      };
-
-      const authReady = waitFor("system.auth.ok");
-      socket.send(JSON.stringify({ type: "auth", payload: { token } }));
-      await authReady;
-      if (!isCurrent()) return;
-      const asrReady = waitFor("asr.started");
-      socket.send(JSON.stringify({ type: "asr.start" }));
-      await asrReady;
-      if (!isCurrent()) return;
+      queue.start(id);
+      if (owner.current !== id) return;
       await stream.start();
-      streamOwnerRef.current = operation;
-      if (!isCurrent() || streamStopRequestedRef.current) {
-        stopOwnedStream(operation);
-        return;
-      }
+      if (!mounted.current) return;
+      if (owner.current !== id) { stream.stop(); return; }
+      live.current = true;
       setPhase("recording");
-    } catch (caught) {
-      if (!isCurrent()) {
-        stopOwnedStream(operation);
-        return;
-      }
-      stopOwnedStream(operation);
-      closeSocket();
-      setError(voiceErrorMessage(caught));
+    } catch (cause) {
+      if (owner.current !== id) return;
+      release(id);
+      queue.stop(id);
+      setError(voiceErrorMessage(cause));
     } finally {
-      endStarting();
+      starting.current = false;
     }
-  }, [closeSocket, endRecording, endStarting, getAccessToken, setPhase, stopOwnedStream, stopStream, stream]);
+  }, [release, stream]);
 
   const stop = useCallback(() => {
-    operationRef.current += 1;
-    stopStream();
-    const socket = socketRef.current;
-    if (socket?.readyState === WebSocket.OPEN) {
-      socket.send(JSON.stringify({ type: "asr.stop" }));
-      stopTimerRef.current = setTimeout(closeSocket, 5_000);
-    } else {
-      closeSocket();
-    }
-    if (mountedRef.current) setPartial("");
-    endRecording();
-  }, [closeSocket, endRecording, stopStream]);
+    const id = owner.current;
+    if (!id) return;
+    release(id);
+    queueRef.current?.stop(id);
+  }, [release]);
 
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      operationRef.current += 1;
-      streamStopRequestedRef.current = true;
-      streamOwnerRef.current = null;
-      closeSocket();
-      // useAudioStream's shared-object lifecycle releases the native stream on
-      // unmount. Calling stream.stop() here would race that release and throw.
-    };
-  }, [closeSocket, stream]);
-
-  return {
-    start,
-    stop,
-    isStarting: phase === "starting",
-    isRecording: phase === "recording",
-    partial,
-    error,
-  };
+  return { start, stop, isStarting: phase === "starting", isRecording: phase === "recording", partial, error };
 }

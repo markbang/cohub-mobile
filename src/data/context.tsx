@@ -1734,6 +1734,7 @@ export function AppProvider({
       });
       if (event.type === "connections.changed" || event.type === "connections.health.changed") {
         void queryClient.invalidateQueries({ queryKey: ["channels"] });
+        void queryClient.invalidateQueries({ queryKey: ["connections", "mentions"] });
       }
       if (event.type === "byok.providers.changed") {
         void queryClient.invalidateQueries({ queryKey: ["byok:providers"] });
@@ -2639,6 +2640,10 @@ export function AppProvider({
         resourceRef?: unknown;
         assignments?: unknown;
       };
+      if (payload.resourceType === "session") {
+        void queryClient.invalidateQueries({ queryKey: ["chat-pins"] });
+        return;
+      }
       if (payload.resourceType !== "space" || typeof payload.resourceRef !== "string" || !Array.isArray(payload.assignments)) return;
       // An echo of a write still settling would flip the row back to an intent the user has since changed.
       if (writesRef.current.pending(spacePinKey(payload.resourceRef))) return;
@@ -2649,7 +2654,7 @@ export function AppProvider({
       dispatch({ type: "space-upsert", space: next });
       void saveSpaces(userKey, [next]).catch(() => undefined);
     });
-  }, [client, dispatch, userKey, stateRef]);
+  }, [client, dispatch, queryClient, userKey, stateRef]);
 
   const upsertSpace = useCallback((space: SpaceRecord) => {
     const cachedSessions = stateRef.current.sessions;

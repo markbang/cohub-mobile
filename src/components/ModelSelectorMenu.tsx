@@ -3,6 +3,8 @@ import type { ModelCatalogEntry, ModelStatusEntry } from "@neta-art/cohub";
 import { useMemo, useState, type RefObject } from "react";
 import { FlatList, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { ComposerMenu } from "@/src/components/ComposerMenu";
+import { useAppActions } from "@/src/data/context";
+import { modelPinId, useModelPins } from "@/src/data/use-model-pins";
 import type { ChatModelSelection } from "@/src/data/types";
 import {
   clampThinkingLevel,
@@ -30,6 +32,7 @@ export type ModelSelectorMenuProps = {
   modelStatus?: Record<string, ModelStatusEntry> | null;
   modelStatusLoading?: boolean;
   currentModel: ChatModelSelection | null;
+  harness?: string;
   title?: string;
   onClose: () => void;
   onRetry: () => void;
@@ -74,12 +77,32 @@ function makeSelection(entry: ModelCatalogEntry, level?: ChatModelSelection["thi
   return { provider: entry.provider, id: entry.id, name: modelDisplayName(entry), ...(level ? { thinkingLevel: level } : {}) };
 }
 
-export function ModelSelectorMenu({ anchorRef, models, loading, error, modelStatus = null, modelStatusLoading = false, currentModel, title, onClose, onRetry, onSelect }: ModelSelectorMenuProps) {
+export function ModelSelectorMenu({ anchorRef, models, loading, error, modelStatus = null, modelStatusLoading = false, currentModel, harness = "cohub", title, onClose, onRetry, onSelect }: ModelSelectorMenuProps) {
+  const { userKey } = useAppActions();
+  const pins = useModelPins(userKey, harness);
   const theme = useAppTheme();
   const { t } = useTranslation();
   const [query, setQuery] = useState("");
   const [optionsOpenFor, setOptionsOpenFor] = useState<string | null>(null);
 
+  const pinned = useMemo(() => {
+    if (!pins.ids?.length) return [];
+    const available = new Map<string, ChatModelSelection>();
+    for (const entry of models) {
+      const levels = getSupportedThinkingLevels(entry);
+      for (const level of levels.length > 1 ? levels : [undefined]) {
+        const selection = makeSelection(entry, level);
+        available.set(modelPinId(selection), selection);
+      }
+    }
+    return pins.ids.flatMap((id) => available.get(id) ?? []);
+  }, [models, pins.ids]);
+  const pinButton = (selection: ChatModelSelection) => {
+    const id = modelPinId(selection);
+    const active = pins.ids?.includes(id);
+    const name = [selection.name, selection.thinkingLevel && formatThinkingLevel(selection.thinkingLevel)].filter(Boolean).join(" · ");
+    return <IconButton name={active ? "pin-off" : "pin"} label={t(active ? "model.unpin" : "model.pin", { name })} disabled={!pins.ids || pins.busy} onPress={() => pins.toggle(id)} />;
+  };
   const visibleModels = useMemo(() => {
     const exact = query.trim();
     const needle = exact.toLowerCase();
@@ -109,8 +132,8 @@ export function ModelSelectorMenu({ anchorRef, models, loading, error, modelStat
   // Rows only re-render when `data` or extraData changes, so state read by renderModel
   // outside `data` must flow through extraData or the expanded settings panel never renders.
   const rowExtraData = useMemo(
-    () => ({ currentModel, modelStatus, optionsOpenFor, t, theme }),
-    [currentModel, modelStatus, optionsOpenFor, t, theme],
+    () => ({ currentModel, modelStatus, optionsOpenFor, t, theme, ids: pins.ids, busy: pins.busy }),
+    [currentModel, modelStatus, optionsOpenFor, t, theme, pins.ids, pins.busy],
   );
 
   const isCurrent = (entry: ModelCatalogEntry) => currentModel?.provider === entry.provider && currentModel.id === entry.id;
@@ -143,7 +166,7 @@ export function ModelSelectorMenu({ anchorRef, models, loading, error, modelStat
         </Pressable>
       </View>
       {optionsOpen ? <View testID={`model-details-${entry.provider}-${entry.id}`} className="border-t mx-2 py-2 gap-1 border-border">
-        <Text className="text-body font-semibold text-fg">{modelDisplayName(entry)}</Text>
+        <View className="flex-row items-center"><Text className="flex-1 text-body font-semibold text-fg">{modelDisplayName(entry)}</Text>{pinButton(makeSelection(entry, levels.length > 1 ? selectedLevel : undefined))}</View>
         <Text selectable className="text-caption text-fg-muted">{entry.provider} · {entry.id}</Text>
         {context ? <Text className="text-caption text-fg-muted">{context}</Text> : null}
         {cost ? <Text className="text-caption text-fg-muted">{cost}</Text> : null}
@@ -173,7 +196,18 @@ export function ModelSelectorMenu({ anchorRef, models, loading, error, modelStat
       contentContainerStyle={{ padding: 6 }}
       nestedScrollEnabled
       keyboardShouldPersistTaps="always"
-      ListHeaderComponent={error ? <View className="flex-row items-center gap-2 p-2"><Text className="text-caption text-danger flex-1">{error}</Text><IconButton name="refresh" label={t("model.retry")} onPress={onRetry} disabled={loading || modelStatusLoading} /></View> : null}
+      ListHeaderComponent={<>
+        {pins.failed ? <Text accessibilityRole="alert" className="text-caption text-danger p-2">{t("model.pinError")}</Text> : null}
+        {!query.trim() ? pinned.map((selection) => <View key={modelPinId(selection)} className="flex-row items-center">
+          <Pressable accessibilityRole="button" onPress={() => onSelect(selection)} className="flex-1 min-h-11 flex-row items-center gap-2 px-3 active:opacity-70">
+            <AppIcon name="pin" size={16} tone="accent" />
+            <Text numberOfLines={1} className="flex-1 text-body text-fg">{selection.name}</Text>
+            {selection.thinkingLevel ? <Text className="text-caption text-fg-muted">{formatThinkingLevelShort(selection.thinkingLevel)}</Text> : null}
+          </Pressable>
+          {pinButton(selection)}
+        </View>) : null}
+        {error ? <View className="flex-row items-center gap-2 p-2"><Text className="text-caption text-danger flex-1">{error}</Text><IconButton name="refresh" label={t("model.retry")} onPress={onRetry} disabled={loading || modelStatusLoading} /></View> : null}
+      </>}
       ListEmptyComponent={error && !loading ? null : <View className="min-h-25 items-center justify-center p-4">
         {loading ? <Loader color={theme.colors.textMuted} /> : <AppIcon name="search" size={22} tone="muted" />}
         <Text className="text-caption text-fg-muted text-center mt-2">{t(loading ? "model.loading" : "model.noMatch")}</Text>

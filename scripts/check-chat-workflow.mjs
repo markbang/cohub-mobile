@@ -46,6 +46,8 @@ import { fetchSessionLabels, fetchLabelSessionIds, formatLabelRef, toUserSession
 import { sessionAttribution, sessionInitiatorFilterKeys, sessionInitiatorOf } from "../src/data/session-initiator.ts";
 import { chatThreadPlaceholder, claimedFailedSends, compactionInsertsTurn, isCompactionRecord, failedSendDraft, failedSendMessage, isAwaitingSubmit, isFailedSend, isLocalSend, isSubmittingSend, placeAwaitingSends, settleInterruptedSends, submitAwaitingSend, mergeDisplayMessages, mergeTurnWindows, messageIndexForTurn, messageRowKey, messagesFromTurns, messagesInWindow, nextTurnSequence, noteWindowTail, turnFitsWindow, turnSequenceForMessage, turnWindowsJoin, withFallbackUserContent, withTurnSequences } from "../src/data/session-history.ts";
 import { compactionFromMessage, compactionFromTurn, compactionStats, isCompactionMessage, turnCompactionCount } from "../src/data/compaction.ts";
+import { createDictationQueue } from "../src/data/dictation-queue.ts";
+import { generate, generationTaskIds, textGenerationModels } from "../src/data/chat-generation.ts";
 import { appendVoiceText } from "../src/data/voice-append.ts";
 import { mapRemoteSearchResults, normalizeSearchQuery } from "../src/data/session-search.ts";
 import { DEVICE_CLI, deviceCliStateKey, shouldInstallDeviceCli } from "../src/data/device-cli.ts";
@@ -87,7 +89,7 @@ import { androidUpdateApkUrl, selectYaotaAndroidUpdate, validateAndroidUpdateAss
 import { isSettingsSection, settingsMenu } from "../src/data/settings-navigation.ts";
 import { colorWithOpacity } from "../src/design/color.ts";
 import { parseBrowserPreference } from "../src/data/browser-preference.ts";
-import { channelHealthState, createSettingsChannel, createWeChatLoginPoller, isChannelProvider, missingChannelField } from "../src/data/channel-settings.ts";
+import { authorizationInput, channelHealthState, createSettingsChannel, createAuthorizationPoller, isChannelProvider, missingChannelField } from "../src/data/channel-settings.ts";
 
 import { activityContributorName, activityRange, localDateKey, tokenDays } from "../src/data/activity.ts";
 import { installSpaceMod } from "../src/data/space-mods.ts";
@@ -302,6 +304,11 @@ assert.deepEqual(channelCreates, [
 ]);
 await assert.rejects(createSettingsChannel(channelClient, "discord", { ...channelDraft, token: "" }), /token is required/);
 assert.equal(channelCreates.length, 3, "invalid channel credentials never reach the SDK");
+await createSettingsChannel(channelClient, "telegram", channelDraft);
+await createSettingsChannel(channelClient, "dingtalk", channelDraft);
+assert.deepEqual(channelCreates.slice(3), [{ connector: "telegram_bot", fields: { token: "token" } }, { connector: "dingtalk_bot", fields: { clientId: "app", clientSecret: "secret" } }]);
+for (const [provider, connector] of [["slack", "slack_bot"], ["google", "google"], ["github", "github"]]) assert.deepEqual(authorizationInput(provider, channelDraft), { connector });
+assert.deepEqual(authorizationInput("feishu_user", channelDraft), { connector: "feishu", fields: { appId: "app", appSecret: "secret", brand: "lark" } });
 assert.equal(channelHealthState({ status: "active", channels: [] }), "unbound");
 assert.equal(channelHealthState({ status: "active", channels: [{ spaceId: "space" }] }), "connecting");
 assert.equal(channelHealthState({ status: "needs_reauth", channels: [] }), "error");
@@ -310,7 +317,7 @@ assert.equal(channelHealthState({ health: { state: "error" } }), "error");
 const loginEvents = [];
 const loginRequests = [];
 const loginRequest = (sessionKey, verifyCode) => new Promise((resolve, reject) => loginRequests.push({ input: { sessionKey, verifyCode }, resolve, reject }));
-const loginPoller = createWeChatLoginPoller({ getAuthorization: loginRequest, submitAuthorizationCode: loginRequest });
+const loginPoller = createAuthorizationPoller({ getAuthorization: loginRequest, submitAuthorizationCode: loginRequest });
 const reportLogin = (status) => loginEvents.push(status);
 const reportLoginError = (error) => loginEvents.push(error);
 const flushLogin = async () => { await Promise.resolve(); await Promise.resolve(); };
@@ -345,6 +352,45 @@ await flushLogin();
 assert.equal(loginEvents.at(-1), loginError);
 loginPoller.stop();
 mock.timers.reset();
+
+{
+  const sent = [];
+  const finals = [];
+  const socket = { send: (raw) => sent.push(JSON.parse(raw)), close() {} };
+  const queue = createDictationQueue({ connect: () => socket, token: async () => "test", partial() {}, final: (text) => finals.push(text), done() {}, fail: assert.fail });
+  const event = (type, requestId, text) => socket.onmessage({ data: JSON.stringify({ type, requestId, payload: { text } }) });
+  queue.start("first");
+  queue.audio("first", "early");
+  queue.stop("first");
+  queue.start("second");
+  queue.audio("second", "next");
+  socket.onopen(); await Promise.resolve();
+  event("system.auth.ok");
+  event("asr.started", "first");
+  assert.deepEqual(sent.map((message) => message.type), ["auth", "asr.start", "asr.audio", "asr.stop"]);
+  event("asr.final", "first", "First");
+  event("asr.done", "first");
+  event("asr.started", "second");
+  event("asr.final", "first", "Late");
+  queue.stop("second");
+  event("asr.final", "second", "Second");
+  event("asr.done", "second");
+  assert.deepEqual(finals, ["First", "Second"]);
+  assert.deepEqual(sent.filter((msg) => msg.type === "asr.audio").map((msg) => [msg.requestId, msg.payload.audio]), [["first", "early"], ["second", "next"]]);
+  queue.close();
+}
+{
+  const requests = [];
+  const client = { space: () => ({ prompt: async (input) => { requests.push(input); return { mode: "immediate", session: { id: "s" }, execution: { taskRunIds: ["a", "b"] } }; } }) };
+  const input = { spaceId: "space", sessionId: "s", clientMessageId: "m", text: "Sky", model: "image", count: 2 };
+  assert.deepEqual((await generate(client, input)).ids, ["a", "b"]);
+  assert.deepEqual(requests[0].generation, { model: "image", count: 2, content: [{ type: "text", text: "Sky" }] });
+  for (const count of [0, 17, 1.5]) await assert.rejects(generate(client, { ...input, count }));
+  assert.equal(requests.length, 1);
+  assert.deepEqual(generationTaskIds([{ executionKind: "direct_generation", meta: { generationTaskIds: ["a", "b"] } }, { executionKind: "direct_generation", meta: { generationTaskId: "b" } }]), ["a", "b"]);
+  const model = { content: { input: [{ type: "text" }] } };
+  assert.deepEqual(textGenerationModels([model, { ...model, hidden: true }, { content: { input: [{ type: "text" }, { type: "image", required: true }] } }]), [model]);
+}
 
 const activityNow = new Date(2026, 8, 12, 12);
 const range = activityRange(activityNow);
@@ -406,6 +452,7 @@ const ORDER_SETTLE_MS = loadChromeComponent(chatsRoute, "ORDER_SETTLE_MS", {});
 const ORDER_HOLD_MAX_MS = loadChromeComponent(chatsRoute, "ORDER_HOLD_MAX_MS", {});
 const spaceItemKey = loadChromeComponent("../app/(tabs)/(spaces)/spaces.tsx", "spaceItemKey", {});
 const chromeScope = {
+  useChatPins: () => ({ sessions: [], ready: false, refresh: () => {} }),
   createOptimisticWrites,
   MAX_FONT_SCALE: { control: 1.3, badge: 1.15, glyph: 1 },
   React: { createElement: (type, props, ...children) => ({ type, props: { ...props, children } }), Fragment: "Fragment" },
@@ -527,6 +574,33 @@ const formScope = {
   LoadingRows: "LoadingRows", LoadingFlatRows: "LoadingFlatRows", LoadingDocument: "LoadingDocument", LoadingSections: "LoadingSections", LoadingBlock: "LoadingBlock", DataError: "DataError", InlineError: "InlineError",
   SettingsGroup: "SettingsGroup", SettingsRow: "SettingsRow", SectionHeader: "SectionHeader", Metric: "Metric",
 };
+
+// A saved choice includes its reasoning level and belongs to one account and harness.
+{
+  const modulePath = "../src/data/use-model-pins.ts";
+  const id = loadChromeComponent(modulePath, "modelPinId", {});
+  const cache = new QueryClient();
+  const storage = new Map();
+  const renderPins = loadChromeComponent(modulePath, "useModelPins", {
+    AsyncStorage: { getItem: (key) => storage.get(key), setItem: (key, value) => storage.set(key, value) },
+    useQueryClient: () => cache,
+    useQuery: ({ queryKey }) => ({ data: cache.getQueryData(queryKey) }),
+    useMutation: ({ mutationFn }) => ({ mutate: mutationFn }),
+  });
+  const key = ["model-pins", "alice", "cohub"];
+  cache.setQueryData(key, []);
+  const model = { provider: "p", id: "m" };
+  const low = id({ ...model, thinkingLevel: "low" });
+  const high = id({ ...model, thinkingLevel: "high" });
+  await renderPins("alice", "cohub").toggle(low);
+  await renderPins("alice", "cohub").toggle(high);
+  assert.deepEqual(renderPins("alice", "cohub").ids, [high, low]);
+  assert.equal(renderPins("bob", "cohub").ids, undefined);
+  assert.equal(renderPins("alice", "codex").ids, undefined);
+  await renderPins("alice", "cohub").toggle(low);
+  assert.deepEqual(JSON.parse(storage.get(JSON.stringify(key))), [high]);
+  cache.clear();
+}
 
 // Adding a Mod must open a real input on Android too; Alert.prompt is iOS-only.
 {
@@ -816,8 +890,10 @@ for (const [tab, component, expectedRequests] of [
   const state = { booting: false, refreshing: true, spaces: [], sessions: [], sessionForks: {}, sessionViews: {}, sessionLatestTurns: {}, sessionTurnStatuses: {}, runningSessions: {}, sessionStatusRequests: 0 };
   const spaceList = { loading: true, overview: {}, visits: [], refresh: () => request("spaces") };
   const activityData = { loading: true, credits: { data: { netUsd: 1 }, error: null }, days: { data: [], error: null }, activity: { data: { hourly: [], days: 91 }, error: null }, refresh: () => request("activity") };
+  const pinnedChats = [];
   const renderTab = loadChromeComponent(`../app/(tabs)/${tab}.tsx`, component, {
     ...chromeScope,
+    useChatPins: () => ({ sessions: pinnedChats, ready: true, refresh: () => {} }),
     useState: (initial) => {
       const index = cursor++;
       if (!(index in slots)) slots[index] = typeof initial === "function" ? initial() : initial;
@@ -856,6 +932,15 @@ for (const [tab, component, expectedRequests] of [
   const surface = () => render().find((node) => node.type === (tab.endsWith("activity") ? "ScrollView" : "LegendList"));
   const refresh = () => surface().props.refreshControl;
   const scrollSurface = surface();
+  if (component === "ChatsScreen") {
+    state.sessions = [{ id: "recent", spaceId: "s" }, { id: "pinned", spaceId: "s", title: "new title" }];
+    pinnedChats.push({ id: "pinned", spaceId: "s" }, { id: "outside-page", spaceId: "s" });
+    const rows = surface().props.data;
+    assert.deepEqual(rows.map(({ session }) => session.id), ["pinned", "outside-page", "recent"]);
+    assert.equal(rows[0].session.title, "new title");
+    state.sessions = [];
+    pinnedChats.length = 0;
+  }
   assert.equal(render().find((node) => node.type === "Screen").props.edgeToEdge, true);
   assert.equal(scrollSurface.props.contentContainerStyle.paddingTop, 103, `${tab}: initial content clears the measured header`);
   assert.equal(scrollSurface.props.contentContainerStyle.paddingBottom, 80, `${tab}: the last item clears the floating tabs`);
@@ -5548,6 +5633,13 @@ for (const notFile of ["#top", "//cdn.example/a.png", "www.example.com/a.png", "
   assert.equal(detectSpaceMentionTrigger("mail a@b", { start: 8, end: 8 }), null, "@ inside a word is not a trigger");
   assert.equal(detectSpaceMentionTrigger("ask @des", { start: 5, end: 8 }), null);
   assert.equal(detectSpaceMentionTrigger(`hi @[Design](cohub://spaces/${spaceId})`, { start: 10, end: 10 }), null, "an inserted mention is not re-triggered");
+  for (const [kind, id] of [["users", spaceId], ["connections", "bot_123"]]) {
+    const mention = insertSpaceMention("@a", { start: 0, end: 2, query: "a" }, { kind, id, name: "Alice" });
+    assert.equal(mention.markup, `@[Alice](cohub://${kind}/${id}) `);
+    assert.equal(mentionDisplayText(mention.markup), "@Alice ");
+    assert.equal(mention.caret, 7);
+    assert.deepEqual(extractSpaceMentions(mention.markup), []);
+  }
   const inserted = insertSpaceMention("ask @des now", { start: 4, end: 8, query: "des" }, { spaceId, label: "Design [x]  Studio" });
   assert.equal(inserted.markup, `ask @[Design x Studio](cohub://spaces/${spaceId}) now`, "labels are sanitized and existing whitespace is reused");
   assert.equal(inserted.caret, "ask @Design x Studio ".length);

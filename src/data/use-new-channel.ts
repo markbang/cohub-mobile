@@ -3,7 +3,8 @@ import { renderSVG } from "uqr";
 import { useCallback, useMemo, useRef, useState } from "react";
 import { useFocusEffect } from "expo-router";
 import { useQueryClient } from "@tanstack/react-query";
-import { createSettingsChannel, createWeChatLoginPoller, missingChannelField, type ChannelDraft, type ChannelProvider } from "./channel-settings";
+import { openWebLink } from "@/src/platform/browser";
+import { authorizationInput, createSettingsChannel, createAuthorizationPoller, requiresAuthorization, missingChannelField, type ChannelDraft, type ChannelProvider } from "./channel-settings";
 import { useTranslation } from "@/src/i18n";
 
 type Login = { sessionKey: string; qr: string; expiresAt: number; message: string; needsCode: boolean; expired: boolean };
@@ -17,7 +18,7 @@ export function useNewChannel(client: CohubClient | null, provider: ChannelProvi
   const [error, setError] = useState<string | null>(null);
   const operation = useRef(0);
   const submitting = useRef(false);
-  const poller = useMemo(() => client ? createWeChatLoginPoller(client.connections) : null, [client]);
+  const poller = useMemo(() => client ? createAuthorizationPoller(client.connections) : null, [client]);
   const created = useCallback(async (connection: Connection) => {
     if (!client) return;
     const current = operation.current;
@@ -50,7 +51,7 @@ export function useNewChannel(client: CohubClient | null, provider: ChannelProvi
         return;
       }
       const needsCode = status.state === "code_required";
-      const message = t(needsCode ? "settings.channels.codeRequired" : status.state === "consented" ? "settings.channels.confirm" : "settings.channels.scan");
+      const message = !session.qr ? t("settings.channels.authorizing") : t(needsCode ? "settings.channels.codeRequired" : status.state === "consented" ? "settings.channels.confirm" : "settings.channels.scan");
       setLogin((current) => current ? { ...current, message, needsCode, expired: status.state === "expired" } : null);
       if (needsCode || status.state === "expired") setBusy(false);
     }, fail, code);
@@ -70,13 +71,16 @@ export function useNewChannel(client: CohubClient | null, provider: ChannelProvi
     setBusy(true);
     setError(null);
     try {
-      if (provider === "wechat") {
+      if (requiresAuthorization(provider)) {
         poller?.stop();
-        const result = await client.connections.authorize({ connector: "wechat" });
+        const result = await client.connections.authorize(authorizationInput(provider, draft));
         if (current !== operation.current) return;
         const expiresAt = Date.parse(result.expiresAt);
-        if (!result.url || !Number.isFinite(expiresAt)) throw new Error(t("settings.channels.qrError"));
-        const next: Login = { sessionKey: result.id, qr: renderSVG(result.url, { border: 4 }), expiresAt, message: t("settings.channels.scan"), needsCode: false, expired: false };
+        if (!result.url || !Number.isFinite(expiresAt)) throw new Error(t("settings.channels.createError"));
+        const qr = provider === "wechat" ? renderSVG(result.url, { border: 4 }) : "";
+        if (!qr) await openWebLink(result.url);
+        if (current !== operation.current) return;
+        const next: Login = { sessionKey: result.id, qr, expiresAt, message: t(qr ? "settings.channels.scan" : "settings.channels.authorizing"), needsCode: false, expired: false };
         setLogin(next);
         submitting.current = false;
         poll(next);

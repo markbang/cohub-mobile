@@ -10,6 +10,7 @@ import type { RemoteSpaceSearchHit } from "./session-search";
 
 export type TextSelection = { start: number; end: number };
 export type SpaceMentionTrigger = { start: number; end: number; query: string };
+export type ComposerSuggestion = SpaceMentionSuggestion | { kind: "users" | "connections"; id: string; name: string; description: string | null; avatarUrl: string | null };
 export type SpaceMentionSuggestion = { spaceId: string; name: string | null; description: string | null; avatarUrl: string | null };
 
 export type CohubResourceLink =
@@ -21,7 +22,7 @@ type ComposerSegment = { mention: boolean; markup: string; display: string };
 
 const TRIGGER_SCAN_LIMIT = 96;
 const SUGGESTION_LIMIT = 50;
-const MENTION_PATTERN = /@\[([^\]\n]+)\]\((cohub:\/\/(?:spaces|apps|users)\/[^\s)]+)\)/g;
+const MENTION_PATTERN = /@\[([^\]\n]+)\]\((cohub:\/\/(?:spaces|apps|users|connections)\/[^\s)]+)\)/g;
 const BOUNDARY_CHARS = "\\s([{<:,;!?，。！？、；：";
 const BOUNDARY = new RegExp(`[${BOUNDARY_CHARS}]`);
 const UUID = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
@@ -52,6 +53,7 @@ function appIdentity(username: string, spaceSlug: string, appSlug: string) {
 }
 
 function isMentionUri(uri: string) {
+  if (uri.startsWith("cohub://connections/")) return /^[A-Za-z0-9_-]{1,128}$/.test(uri.slice("cohub://connections/".length));
   if (uri.startsWith("cohub://users/")) return USER_URI.test(uri);
   if (uri.startsWith("cohub://spaces/")) {
     const path = uri.slice("cohub://spaces/".length).split("/").map((part) => safeDecode(part).trim());
@@ -236,14 +238,17 @@ export function detectSpaceMentionTrigger(markup: string, selection: TextSelecti
   return { start, end: cursor, query };
 }
 
-/** Replaces the active `@query` with a Space mention; returns the display caret after it. */
-export function insertSpaceMention(markup: string, trigger: SpaceMentionTrigger, space: { spaceId: string; label: string }) {
+/** Replaces the active `@query` and returns the display caret after it. */
+export function insertSpaceMention(markup: string, trigger: SpaceMentionTrigger, space: { spaceId: string; label: string } | Extract<ComposerSuggestion, { kind: string }>) {
   const segments = composerSegments(markup);
   const start = displayToMarkupOffset(segments, trigger.start);
   const end = displayToMarkupOffset(segments, trigger.end);
   const rest = markup.slice(end);
   const spacer = /^\s/.test(rest) ? "" : " ";
-  const head = `${markup.slice(0, start)}${buildSpaceMentionMarkdown(space)}${spacer}`;
+  const mention = "kind" in space
+    ? `@[${mentionLabel(space.name) || space.id}](cohub://${space.kind}/${encodeURIComponent(space.id)})`
+    : buildSpaceMentionMarkdown(space);
+  const head = `${markup.slice(0, start)}${mention}${spacer}`;
   // The caret always lands after one space, reusing whitespace that follows.
   return { markup: head + rest, caret: mentionDisplayText(head).length + (spacer ? 0 : 1) };
 }

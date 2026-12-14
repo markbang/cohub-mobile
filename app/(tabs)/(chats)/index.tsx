@@ -19,6 +19,7 @@ import { AppIcon, ConnectionBanner, DataError, EmptyState, IconButton, ListEdgeL
 import { loadSessionSourcePreference, saveSessionSourcePreference, useSessionSourcePreference, type ChatsSource } from "@/src/data/session-filter-preference";
 import { useSourceSessions, type ChatsListFilter } from "@/src/data/use-source-sessions";
 import { useSyncQuery } from "@/src/data/query";
+import { useChatPins } from "@/src/data/use-chat-pins";
 import { useInboxSummary } from "@/src/data/use-inbox";
 import { uiSnapshots } from "@/src/config";
 import { useSpaceRealtime } from "@/src/data/use-space-realtime";
@@ -114,7 +115,9 @@ export default function ChatsScreen() {
     setVisibleSpaceIds((previous) => previous.join(",") === ids.join(",") ? previous : ids);
   }, []);
   useSyncQuery("chats", refreshChats, 15_000, listFilter === "all" && !state.booting);
-  const dataError = (botsView ? bots.error : null) ?? state.sessionsError ?? sourceSessions.error ?? sourcePreference.error ?? state.error ?? state.sessionStatusError;
+  const pins = useChatPins(client, !botsView && listFilter === "all");
+  const changePin = (id: string, first = false) => void pins.change({ id, first }).catch((error: unknown) => toast({ title: t("session.pinFailed"), message: error instanceof Error ? error.message : undefined, tone: "danger" }));
+  const dataError = (botsView ? bots.error : listFilter === "all" ? pins.error?.message : null) ?? state.sessionsError ?? sourceSessions.error ?? sourcePreference.error ?? state.error ?? state.sessionStatusError;
   const remoteSearch = useRemoteSearch(client, query, { enabled: listFilter === "all" && !botsView, types: CHAT_SEARCH_TYPES });
   const trimmedQuery = normalizeSearchQuery(query);
   // Pinned Bots leave the rows for the faces above them; a search lists every match as a row.
@@ -128,6 +131,11 @@ export default function ChatsScreen() {
 
   // In Bot mode a Bot is reached only as a Bot: its Spaces' Chats leave the other views and search.
   const botSpaceIds = useMemo(() => new Set(botMode ? state.spaces.filter(isBotSpace).map((space) => space.id) : []), [botMode, state.spaces]);
+  const pinned = useMemo(() => {
+    const fresh = new Map(state.sessions.map((session) => [session.id, session]));
+    return pins.sessions.map((session) => fresh.get(session.id) ?? session).filter((session) => !session.archivedAt && !botSpaceIds.has(session.spaceId));
+  }, [botSpaceIds, pins.sessions, state.sessions]);
+  const pinIds = useMemo(() => new Set(pinned.map((session) => session.id)), [pinned]);
   const localSessions = useMemo(() => {
     const needle = trimmedQuery.toLowerCase();
     const shown = baseSessions.filter((session) => !botSpaceIds.has(session.spaceId));
@@ -152,9 +160,10 @@ export default function ChatsScreen() {
     if (!trimmedQuery && listFilter === "all") {
       const running = new Set(runningIds);
       const keep = (session: (typeof localSessions)[number]) => running.has(session.id);
-      return buildSessionForkTree(localSessions, sessionForks, { expanded: expandedForks, keep }).map((entry): ChatListItem => entry.type === "toggle"
+      const rows = buildSessionForkTree(localSessions.filter((session) => !pinIds.has(session.id)), sessionForks, { expanded: expandedForks, keep }).map((entry): ChatListItem => entry.type === "toggle"
         ? { kind: "fork-toggle", rootId: entry.rootId, hidden: entry.hidden, expanded: entry.expanded }
         : { kind: "local-session", session: entry.session, fork: entry.fork, tree: entry.tree });
+      return [...pinned.map(flatSession), ...rows];
     }
     if (!trimmedQuery || listFilter !== "all") return localSessions.map(flatSession);
     const remoteQueryMatches = remoteSearch.query === trimmedQuery;
@@ -168,7 +177,7 @@ export default function ChatsScreen() {
       ...remoteSpaces.map((hit) => ({ kind: "remote-space" as const, hit })),
       ...localSpaces.filter((space) => !remoteSpaceIds.has(space.id)).map((space) => ({ kind: "local-space" as const, space })),
     ];
-  }, [botSpaceIds, bots.entries, botsView, expandedForks, listFilter, localSessions, localSpaces, pinnedBots, remoteSearch.query, remoteSearch.sessions, remoteSearch.spaces, runningIds, sessionForks, trimmedQuery]);
+  }, [botSpaceIds, bots.entries, botsView, expandedForks, listFilter, localSessions, localSpaces, pinIds, pinned, pinnedBots, remoteSearch.query, remoteSearch.sessions, remoteSearch.spaces, runningIds, sessionForks, trimmedQuery]);
 
   // Running Chats move up by recent activity; while the list is moving under a finger the order
   // holds and only row content updates, so the row being reached for is not swapped out.
@@ -237,7 +246,7 @@ export default function ChatsScreen() {
     [spaceSessionCounts, t, theme, prefetchSession, selectedChatId, bots.loadingIds],
   );
 
-  const refresh = () => { if (botsView) void bots.refetch(); if (listFilter !== "all") sourceSessions.reload(); void loadSessionSourcePreference().catch(() => undefined); return refreshHome().catch(() => undefined); };
+  const refresh = () => { if (botsView) void bots.refetch(); else if (listFilter === "all") void pins.refresh(); if (listFilter !== "all") sourceSessions.reload(); void loadSessionSourcePreference().catch(() => undefined); return refreshHome().catch(() => undefined); };
   const refreshOnPull = async () => {
     setPullRefreshing(true);
     try {
@@ -310,7 +319,14 @@ export default function ChatsScreen() {
 
   const renderChatRow = (item: ChatListItem) => {
     if (item.kind === "remote-session") return <SessionSearchRow hit={item.hit} onPress={(target) => openSearchSession(item.hit.sessionId, target)} onPressIn={() => prefetchSession(item.hit.sessionId)} />;
-    if (item.kind === "local-session") return <SessionRow session={item.session} fork={item.fork} tree={item.tree} selected={item.session.id === selectedChatId} onPress={() => openSearchSession(item.session.id)} onPressIn={() => prefetchSession(item.session.id)} />;
+    if (item.kind === "local-session") {
+      const id = item.session.id;
+      const pin = pins.ready && listFilter === "all" ? {
+        pinned: pinIds.has(id), busy: pins.busy, toggle: () => changePin(id),
+        moveFirst: pinIds.has(id) && pinned[0]?.id !== id ? () => changePin(id, true) : undefined,
+      } : undefined;
+      return <SessionRow session={item.session} pin={pin} fork={item.fork} tree={item.tree} selected={id === selectedChatId} onPress={() => openSearchSession(id)} onPressIn={() => prefetchSession(id)} />;
+    }
     if (item.kind === "fork-toggle") return <SessionForkToggle hidden={item.hidden} expanded={item.expanded} onPress={() => { dropHeldOrder(); setExpandedForks((current) => toggleSetMember(current, item.rootId)); }} />;
     if (item.kind === "bot") return <BotRow entry={item.entry} loading={bots.loadingIds.has(item.entry.space.id)} onPress={() => void openBot(item.entry.space.id)} onPressIn={item.entry.chatId ? () => prefetchSession(item.entry.chatId!, { notesOnly: true }) : undefined} onTogglePin={() => toggleBotPin(item.entry.space.id)} />;
     if (item.kind === "remote-space") return <SpaceSearchRow hit={item.hit} onPress={() => router.push({ pathname: "/space/[spaceId]", params: { spaceId: item.hit.spaceId } })} />;

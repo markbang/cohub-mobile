@@ -21,6 +21,7 @@ import { haptics } from "@/src/platform/haptics";
 import { SwipeActions } from "@/src/ui/SwipeActions";
 
 type SessionRowProps = {
+  pin?: { pinned: boolean; busy: boolean; toggle: () => void; moveFirst?: () => void };
   session: UserSessionListItem;
   onPress: () => void;
   onPressIn?: () => void;
@@ -45,7 +46,7 @@ function railX(level: number, showSpace: boolean) {
   return (showSpace ? AVATAR_SIZE / 2 - 0.5 : 3.5) + (level - 1) * TREE_STEP;
 }
 
-export function SessionRow({ session, onPress, onPressIn, onLongPress, labels = [], showSpace = true, fork = null, tree = null, swipeToRead = true, selected = false }: SessionRowProps) {
+export function SessionRow({ session, pin, onPress, onPressIn, onLongPress, labels = [], showSpace = true, fork = null, tree = null, swipeToRead = true, selected = false }: SessionRowProps) {
   const { t } = useTranslation();
   // Only this Chat's status inputs; token batches keep the live stream's identity and phase.
   const { status, latestTurn, liveTurnId, liveStatus, spaceName: canonicalName, spaceAvatarUrl } = useAppSelector(({ state }) => {
@@ -101,7 +102,7 @@ export function SessionRow({ session, onPress, onPressIn, onLongPress, labels = 
     ? <AppIcon name={glyph === "running" ? "sync" : glyph === "failed" ? "alert" : "stop"} size={14} tone={glyph === "running" ? "accent" : glyph === "failed" ? "danger" : "muted"} />
     : null;
   const forkIcon = fork && !branch ? <AppIcon name="git-fork" size={14} tone="faint" /> : null;
-  const titlePrefix = statusIcon || forkIcon ? <>{statusIcon}{forkIcon}</> : null;
+  const titlePrefix = statusIcon || forkIcon || pin?.pinned ? <>{pin?.pinned ? <AppIcon name="pin" size={14} tone="accent" /> : null}{statusIcon}{forkIcon}</> : null;
   // `latestMessageText` is empty after tool-only or reasoning-only messages even
   // though the Chat has history, so it is never evidence of a Chat without messages.
   const turnText = latestTurn?.assistantText || latestTurn?.userText;
@@ -132,7 +133,11 @@ export function SessionRow({ session, onPress, onPressIn, onLongPress, labels = 
     void setSessionArchived(session, !archived).catch((error: unknown) => toast({ title: t("session.archive.failed"), message: error instanceof Error ? error.message : undefined, tone: "danger" }));
   };
   const archiveAction = { icon: "archive", title: archived ? t("session.unarchive") : canToggleArchive ? t("session.archive") : t("session.archive.running"), disabled: !canToggleArchive, onPress: toggleArchive } as const;
-  const actions = [{ icon: "arrow-right", title: t("common.open"), onPress }, readAction, archiveAction] as const;
+  const pinActions = pin && !archived ? [
+    { icon: pin.pinned ? "pin-off" : "pin", title: t(pin.pinned ? "session.unpin" : "session.pin"), disabled: pin.busy, onPress: pin.toggle } as const,
+    ...(pin.moveFirst ? [{ icon: "arrow-up", title: t("session.moveFirst"), disabled: pin.busy, onPress: pin.moveFirst } as const] : []),
+  ] : [];
+  const actions = [{ icon: "arrow-right", title: t("common.open"), onPress }, ...pinActions, readAction, archiveAction] as const;
   // Mail toggles read from the leading edge and archives from the trailing one; labels stay short to fit.
   const readSwipe = swipeToRead ? [{ icon: readAction.icon, label: unread ? t("session.read") : t("session.unread"), tone: "accent", onPress: toggleRead } as const] : [];
   const archiveSwipe = swipeToRead && canToggleArchive ? [{ icon: "archive", label: archived ? t("session.unarchive.short") : t("session.archive.short"), tone: "neutral", onPress: toggleArchive } as const] : [];

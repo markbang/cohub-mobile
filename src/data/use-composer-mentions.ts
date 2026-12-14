@@ -3,6 +3,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { TextInput } from "react-native";
 import { useAppActions, useAppSelector, usePersonalSpaceActivity, useSpaceList } from "@/src/data/context";
 import { normalizeSearchQuery, useRemoteSearch } from "@/src/data/session-search";
+import { spaceSettingsKey } from "./use-space-settings";
+import { useScreenQuery } from "./query";
 import { selectSpaceList } from "@/src/data/space-list";
 import {
   applyComposerDisplayEdit,
@@ -17,16 +19,21 @@ import {
   selectSpaceMentionSuggestions,
   type CohubLinkMatch,
   type CohubResourceLink,
-  type SpaceMentionSuggestion,
+  type ComposerSuggestion,
   type TextSelection,
 } from "@/src/data/space-mentions";
 
 const SPACE_SEARCH_TYPES = ["space"] as const;
 const LINK_RESOLVE_LIMIT = 20;
 
+type MentionTab = "spaces" | "connections" | "users";
 export type SpaceMentionMenuState = {
+  tab: MentionTab;
+  setTab: (tab: MentionTab) => void;
+  hasSpace: boolean;
+  retry: () => void;
   query: string;
-  items: SpaceMentionSuggestion[];
+  items: ComposerSuggestion[];
   loading: boolean;
   remoteFailed: boolean;
 };
@@ -95,7 +102,17 @@ export function useComposerMentions({ value, onChange, currentSpaceId, composer 
   if (!trigger && dismissedStart !== null) setDismissedStart(null);
   const open = trigger !== null && trigger.start !== dismissedStart;
   const query = open ? trigger.query : "";
-  const remote = useRemoteSearch(client, query, { enabled: open, limit: 30, types: SPACE_SEARCH_TYPES });
+  const [tab, setTab] = useState<MentionTab>("spaces");
+  if (!open && tab !== "spaces") setTab("spaces");
+  const connections = useScreenQuery({
+    queryKey: ["connections", "mentions"], enabled: Boolean(open && client && tab === "connections"),
+    queryFn: () => client!.connections.list(),
+  });
+  const members = useScreenQuery({
+    queryKey: spaceSettingsKey(currentSpaceId ?? "", "members"), enabled: Boolean(open && client && currentSpaceId && tab === "users"),
+    queryFn: async () => (await client!.space(currentSpaceId!).members.list()).items,
+  });
+  const remote = useRemoteSearch(client, query, { enabled: open && tab === "spaces", limit: 30, types: SPACE_SEARCH_TYPES });
 
   // Opening the menu reads the overview; each read re-anchors the time-relative ranking.
   const spaceList = useSpaceList({ enabled: open });
@@ -109,9 +126,21 @@ export function useComposerMentions({ value, onChange, currentSpaceId, composer 
     return names;
   }, [spaceList.overview, spaces]);
 
-  const menu = useMemo<SpaceMentionMenuState | null>(() => {
+  const menu = (): SpaceMentionMenuState | null => {
     if (!open) return null;
     const normalized = normalizeSearchQuery(query);
+    const shared = { query, tab, setTab, hasSpace: Boolean(currentSpaceId) };
+    if (tab !== "spaces") {
+      const source = tab === "users" ? members : connections;
+      const suggestions: ComposerSuggestion[] = tab === "users"
+        ? (members.data ?? []).filter(({ profile }) => profile.userUuid !== userUuid).map(({ profile }) => ({ kind: "users", id: profile.userUuid, name: profile.displayName || profile.username || profile.userUuid, description: profile.username, avatarUrl: profile.avatarUrl }))
+        : (connections.data?.connections ?? []).filter((entry) => entry.status === "active").map((entry) => {
+          const service = connections.data?.connectors.find((c) => c.id === entry.connector)?.name ?? entry.connector;
+          return { kind: "connections", id: entry.id, name: `${service} · ${entry.name || entry.label}`, description: entry.name ? entry.label : null, avatarUrl: entry.avatarUrl };
+        });
+      const items = suggestions.filter((item) => `${item.name} ${item.description ?? ""}`.toLowerCase().includes(normalized.toLowerCase()));
+      return { ...shared, items, loading: source.isLoading, remoteFailed: source.isError, retry: () => void source.refetch() };
+    }
     const remoteCurrent = remote.query === normalized;
     const items = selectSpaceMentionSuggestions({
       recent: selectSpaceList({ ...listInput, filter: "recent" }),
@@ -121,12 +150,13 @@ export function useComposerMentions({ value, onChange, currentSpaceId, composer 
       currentSpaceId,
     });
     return {
-      query,
+      ...shared,
+      retry: () => void spaceList.refresh(),
       items,
       loading: (spaceList.loading && spaceList.overview === null) || (normalized.length >= 2 && (!remoteCurrent || remote.loading)),
       remoteFailed: remoteCurrent && remote.error !== null,
     };
-  }, [currentSpaceId, listInput, open, query, remote.error, remote.loading, remote.query, remote.spaces, spaceList.loading, spaceList.overview]);
+  };
 
   const updateSelection = useCallback((next: TextSelection) => {
     selectionRef.current = next;
@@ -185,9 +215,9 @@ export function useComposerMentions({ value, onChange, currentSpaceId, composer 
     resolvePastedLinks(findCohubLinks(next, { start: edit.insertedStart, end: insertedEnd }));
   }, [commit, knownSpaceNames, placeCaret, resolvePastedLinks]);
 
-  const select = useCallback((item: SpaceMentionSuggestion) => {
+  const select = useCallback((item: ComposerSuggestion) => {
     if (!trigger) return;
-    const result = insertSpaceMention(valueRef.current, trigger, { spaceId: item.spaceId, label: item.name ?? "" });
+    const result = insertSpaceMention(valueRef.current, trigger, "kind" in item ? item : { spaceId: item.spaceId, label: item.name ?? "" });
     commit(result.markup);
     placeCaret(result.caret);
   }, [commit, placeCaret, trigger]);
@@ -196,5 +226,5 @@ export function useComposerMentions({ value, onChange, currentSpaceId, composer 
     if (trigger) setDismissedStart(trigger.start);
   }, [trigger]);
 
-  return { displayValue, onChangeText, onSelectionChange: updateSelection, onFocusChange: setFocused, menu, select, dismiss };
+  return { displayValue, onChangeText, onSelectionChange: updateSelection, onFocusChange: setFocused, menu: menu(), select, dismiss };
 }

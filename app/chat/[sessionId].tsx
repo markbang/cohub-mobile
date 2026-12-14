@@ -29,6 +29,7 @@ import { ModelSelectorMenu } from "@/src/components/ModelSelectorMenu";
 import { HarnessPicker, harnessMenuSections } from "@/src/components/ExecutionHarnessMenu";
 import { AttachmentMenu } from "@/src/components/AttachmentMenu";
 import { MenuAnchor, MenuPresence } from "@/src/ui/MorphMenuSurface";
+import { GenerationSheet } from "@/src/components/GenerationSheet";
 import { SpaceMentionMenu } from "@/src/components/SpaceMentionMenu";
 import { SlashCommandMenu } from "@/src/components/SlashCommandMenu";
 import { SessionLabelSheet } from "@/src/components/SessionLabelSheet";
@@ -240,7 +241,7 @@ type ChatDraft = { spaceId: string; fromShare: boolean };
 
 type ScrollGesture = "idle" | "dragging" | "momentum";
 
-type ChatOverlay = "attachments" | "rename" | "more" | "titleMenu" | "labels" | "model" | "harness" | "turns";
+type ChatOverlay = "generate" | "attachments" | "rename" | "more" | "titleMenu" | "labels" | "model" | "harness" | "turns";
 
 type NewChatStart = { pending: MessageRecord | null } | { sessionId: string };
 
@@ -1323,6 +1324,7 @@ function ChatContent({ sessionId: routeSessionId, draft = null, onCreated, initi
     void renameSession(sessionId, title).catch((error: unknown) => showToast({ title: t("chat.renameFailed.title"), message: error instanceof Error ? error.message : t("chat.renameFailed.body"), tone: "danger" }));
   };
   const archived = Boolean(session?.archivedAt);
+  const openGeneration = client && spaceId && !bot && !workLog && !archived ? () => setOverlay("generate") : undefined;
   // Only the person whose run stopped can top up for it; other members see the Turn as stopped.
   const billingStopped = useMemo(() => {
     const turn = view.turns.at(-1);
@@ -1996,6 +1998,7 @@ function ChatContent({ sessionId: routeSessionId, draft = null, onCreated, initi
           { icon: "camera", title: t("chat.attachment.camera"), onPress: () => void takePhoto() },
           { icon: "images", title: t("chat.attachment.photos"), onPress: () => void pickPhotos() },
           { icon: "paperclip", title: t("chat.attachment.file"), onPress: () => void pickAttachments() },
+          ...(openGeneration ? [{ icon: "sparkles" as const, title: t("generation.title"), onPress: openGeneration }] : []),
         ]} sending={starting} onVoice={voiceInputAvailable ? () => voice.isRecording ? voice.stop() : void voice.start() : undefined} variant={bot ? "bot" : "chat"} onModelPress={() => { freezeListForComposerMenu(); closeOverlay("attachments"); if (composerHarness === "cohub") void Promise.all([loadModels(), loadModelStatus()]).catch(() => undefined); else void runtime.refresh(); setOverlay("model"); }} modelLabel={modelLabel} modelDetail={modelTriggerDetail} modelStatus={activeStatus} voiceActive={voice.isRecording} voiceStarting={voice.isStarting} disabled={stopping} running={bot ? botWorking : running} hasAttachment={attachments.length > 0} placeholder={starting ? t("chat.draft.starting") : bot ? (botWorking ? t("ui.composer.working") : t("bots.composer.placeholder", { name: spaceName })) : running ? t("ui.composer.working") : t("ui.composer.placeholder")} />
         </ChatColumn></EdgeFooter>
         {mentions.menu || slash.menu ? <EdgeFooterOverlay footerHeight={footerHeight}><ChatColumn>
@@ -2004,10 +2007,20 @@ function ChatContent({ sessionId: routeSessionId, draft = null, onCreated, initi
         </ChatColumn></EdgeFooterOverlay> : null}
         {sendTransition && transitionMessage && ((sendTransition.destination === "bubble" && !nativeChatTimeline) || transitionQueueItem) ? <SendBubbleOverlay key={sendTransition.message.id} transition={sendTransition} message={transitionMessage} queueItem={transitionQueueItem} rootRef={sendRootRef} targetRef={queueTransitionActive ? sendQueueRef : sendBubbleRef} availableWidth={rowWidth} spaceId={spaceId || null} onComplete={completeSendTransition} /> : null}
         {labelSheetOpen && client && session && spaceId ? <SessionLabelSheet client={client} spaceId={spaceId} session={session} labels={chatLabels} labelsError={chatLabelsError} onLabelsReload={reloadChatLabels} onClose={() => closeOverlay("labels")} onChanged={() => undefined} /> : null}
-        <GlassBackdrop target={screenBlurTarget}><MenuPresence open={attachmentMenuOpen}><AttachmentMenu anchorRef={composerMenuSourceRef} onClose={() => closeOverlay("attachments")} onCamera={() => void takePhoto()} onPhotos={() => void pickPhotos()} onFile={() => void pickAttachments()} /></MenuPresence></GlassBackdrop>
+        {overlay === "generate" && client && spaceId ? <GenerationSheet client={client} spaceId={spaceId} sessionId={sessionId} turns={turnsNewestFirst} onClose={() => closeOverlay("generate")} onCreated={(id) => {
+          if (!mountedRef.current) return;
+          if (!sessionId) {
+            takeoverRef.current = true;
+            setNewChat({ sessionId: id });
+            onCreated?.(id);
+          }
+          void refreshSession(id, { silent: true }).catch(() => undefined);
+          void refreshHome().catch(() => undefined);
+        }} /> : null}
+        <GlassBackdrop target={screenBlurTarget}><MenuPresence open={attachmentMenuOpen}><AttachmentMenu onGenerate={openGeneration} anchorRef={composerMenuSourceRef} onClose={() => closeOverlay("attachments")} onCamera={() => void takePhoto()} onPhotos={() => void pickPhotos()} onFile={() => void pickAttachments()} /></MenuPresence></GlassBackdrop>
         <TurnNavigatorSheet visible={turnNavigatorOpen} turns={view.turnIndex} currentSequence={currentTurnSequence} loading={view.turnIndexLoading} loadingSequence={loadingSequence} onClose={() => closeOverlay("turns")} onJump={(sequence) => handleTurnJump(sequence)} onRetry={() => void loadTurnIndex(sessionId, { force: true }).catch(() => undefined)} />
         <GlassBackdrop target={screenBlurTarget}>{!bot && runtime.status?.kind === "local" ? <HarnessPicker anchorRef={composerMenuSourceRef} value={composerHarness} status={runtime.status} execution={executionMenu} open={harnessMenuOpen} onClose={() => closeOverlay("harness")} onRefresh={() => void runtime.refresh()} onSelect={(harness) => { setSelectedHarness(harness); closeOverlay("harness"); }} /> : null}
-        <MenuPresence open={modelSelectorOpen}>{composerHarness === "cohub" ? <ModelSelectorMenu anchorRef={composerMenuSourceRef} models={models} loading={modelsLoading} error={modelsError || modelStatusError} modelStatus={modelStatus?.models ?? null} modelStatusLoading={modelStatusLoading} currentModel={activeModel} onClose={() => closeOverlay("model")} onRetry={() => void Promise.all([loadModels({ force: true }), loadModelStatus({ force: true })]).catch(() => undefined)} onSelect={(model) => { closeOverlay("model"); if (bot) { void setBotModel(model).catch((error: unknown) => showToast({ title: t("bots.settings.saveFailed"), message: error instanceof Error ? error.message : undefined, tone: "danger" })); return; } setSelectedModel(model); setModelOverride(true); }} /> : <ModelSelectorMenu anchorRef={composerMenuSourceRef} title={t("model.runtimeTitle", { harness: harnessLabel(composerHarness) })} models={runtimeCatalogModels(runtime.status, composerHarness)} loading={runtime.loading} error={runtime.error} currentModel={activeModel} onClose={() => closeOverlay("model")} onRetry={() => void runtime.refresh()} onSelect={(model) => { setLocalModelsByHarness((current) => ({ ...current, [composerHarness]: model })); closeOverlay("model"); }} />}</MenuPresence></GlassBackdrop>
+        <MenuPresence open={modelSelectorOpen}>{composerHarness === "cohub" ? <ModelSelectorMenu anchorRef={composerMenuSourceRef} models={models} loading={modelsLoading} error={modelsError || modelStatusError} modelStatus={modelStatus?.models ?? null} modelStatusLoading={modelStatusLoading} currentModel={activeModel} onClose={() => closeOverlay("model")} onRetry={() => void Promise.all([loadModels({ force: true }), loadModelStatus({ force: true })]).catch(() => undefined)} onSelect={(model) => { closeOverlay("model"); if (bot) { void setBotModel(model).catch((error: unknown) => showToast({ title: t("bots.settings.saveFailed"), message: error instanceof Error ? error.message : undefined, tone: "danger" })); return; } setSelectedModel(model); setModelOverride(true); }} /> : <ModelSelectorMenu harness={composerHarness} anchorRef={composerMenuSourceRef} title={t("model.runtimeTitle", { harness: harnessLabel(composerHarness) })} models={runtimeCatalogModels(runtime.status, composerHarness)} loading={runtime.loading} error={runtime.error} currentModel={activeModel} onClose={() => closeOverlay("model")} onRetry={() => void runtime.refresh()} onSelect={(model) => { setLocalModelsByHarness((current) => ({ ...current, [composerHarness]: model })); closeOverlay("model"); }} />}</MenuPresence></GlassBackdrop>
         <NoticeSheet notice={notice} fallbackTitle={t("common.notice")} onClose={() => setNotice(null)} testID="chat-notice-sheet" />
         <Modal visible={renameOpen} transparent animationType="fade" onRequestClose={() => closeOverlay("rename")}>
           {/* A Modal is its own window, so the core avoider (keyboard events) rather than the app-level one. */}

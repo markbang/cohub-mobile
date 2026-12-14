@@ -563,7 +563,7 @@ function ChannelsSection({
 	const queryClient = useQueryClient();
 	const query = useScreenQuery({
 		queryKey: CHANNELS_KEY,
-		queryFn: async () => (await client!.connections.list()).connections.filter((item) => isChannelConnectorId(item.connector)),
+		queryFn: async () => (await client!.connections.list()).connections,
 		enabled: Boolean(client),
 	});
 	const channels = query.data ?? EMPTY_CHANNELS;
@@ -616,7 +616,7 @@ function ChannelsSection({
 								<View className="min-w-0 flex-1 gap-0.5">
 									<Text numberOfLines={1} className="text-body text-fg">{connectionTitle(channel)}</Text>
 									<Text className="text-caption text-fg-muted">
-										{isChannelConnectorId(channel.connector) && CONNECTOR_CHANNELS[channel.connector]} · {t(`settings.channels.health.${channelHealthState(channel)}`)}
+										{isChannelConnectorId(channel.connector) ? CONNECTOR_CHANNELS[channel.connector] : channel.connector} · {t(channel.status === "active" && !isChannelConnectorId(channel.connector) ? "settings.channels.health.ready" : `settings.channels.health.${channelHealthState(channel)}`)}
 									</Text>
 									{channel.channels.map((space) => <View key={space.spaceId} className="flex-row items-center">
 										<Pressable accessibilityRole="link" onPress={() => router.push({ pathname: "/space/[spaceId]", params: { spaceId: space.spaceId } })} className="min-h-11 flex-1 justify-center active:opacity-60">
@@ -626,7 +626,7 @@ function ChannelsSection({
 									</View>)}
 									{channel.health?.message || channel.health?.detail ? <Text selectable className="text-caption text-fg-muted">{channel.health.message || channel.health.detail}</Text> : null}
 								</View>
-								{!channel.channels.length ? <IconButton name="settings" label={t("settings.channels.bind")} onPress={() => setBinding({ channel })} /> : null}
+								{!channel.channels.length && isChannelConnectorId(channel.connector) ? <IconButton name="settings" label={t("settings.channels.bind")} onPress={() => setBinding({ channel })} /> : null}
 								{!channel.channels.length ? (
 									<IconButton
 										name="trash"
