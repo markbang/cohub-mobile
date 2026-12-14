@@ -8,7 +8,8 @@ import { AnchoredActionMenu } from "@/src/components/AnchoredActionMenu";
 import { MenuPresence } from "@/src/ui/MorphMenuSurface";
 import { CodeBlock } from "@/src/components/CodeBlock";
 import { CodeEditor } from "@/src/components/CodeEditor";
-import { UrlFilePreview } from "@/src/components/MediaViewers";
+import { FileImagePreview, UrlFilePreview } from "@/src/components/MediaViewers";
+import { fileImageUri } from "@/src/data/sandbox-images";
 import { MarkdownDocument } from "@/src/components/MessageContent";
 import { modelFormat } from "@/src/data/media";
 import { detectCodeLanguage } from "@/src/data/code-language";
@@ -191,7 +192,7 @@ export default function FileScreen() {
   }, [path, showToast, t]);
   const title = path.split("/").pop() || t("file.title");
   const subtitle = editing ? (dirty ? t("file.unsaved") : t("file.editing")) : path || t("files.workspace");
-  // Small binaries arrive inline; a 3D model still previews from its bytes.
+  const imageUri = file && file.mimeType !== "image/svg+xml" ? fileImageUri(file) : null;
   const inlineModel = file && !url && file.kind === "binary" && file.encoding === "base64" && modelFormat(path, file.mimeType) ? `data:${file.mimeType ?? "application/octet-stream"};base64,${file.content}` : null;
   const previewUrl = url ?? inlineModel;
   const showWebView = Boolean(file && previewUrl && inlineContent === null);
@@ -244,8 +245,12 @@ export default function FileScreen() {
         />
       ) : link ? (
         <FileLink link={link} onOpen={link.targetPath ? () => router.push({ pathname: "/space/[spaceId]/file", params: { spaceId, path: link.targetPath! } }) : undefined} />
+      ) : imageUri ? (
+        <FileImagePreview key={url ?? path} uri={imageUri} path={path} onRetry={() => void fileQuery.refetch()} />
       ) : showWebView && previewUrl && file ? (
         <UrlFilePreview url={previewUrl} path={path} mimeType={file.mimeType} />
+      ) : file?.kind === "binary" ? (
+        <View className="flex-1 items-center justify-center p-6"><Text className="text-center text-subhead text-fg-muted">{t("save.binaryFile")}</Text></View>
       ) : file ? (
         editing && draft !== null ? (
           <ScrollView

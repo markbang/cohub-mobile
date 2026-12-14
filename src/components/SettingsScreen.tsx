@@ -5,7 +5,11 @@ import {
 	harnessLabel,
 	type BillingCatalog,
 	type BillingCreditStatus,
-	type Channel,
+	connectionTitle,
+	isChannelConnectorId,
+	CONNECTOR_CHANNELS,
+	type Connection,
+	type ConnectionChannel,
 	type CohubClient,
 	type UserActivityResponse,
 	type UserProfile,
@@ -467,6 +471,7 @@ function NotificationsSection({
 
 const NOTIFICATION_KIND_ROWS = [
 	{ kind: "mention", icon: "user", title: "settings.notifications.kind.mention", detail: "settings.notifications.kind.mention.detail" },
+	{ kind: "gift", icon: "gift", title: "settings.notifications.kind.gift", detail: "settings.notifications.kind.gift.detail" },
 	{ kind: "turn.finished", icon: "check-circle", title: "settings.notifications.kind.turnFinished", detail: "settings.notifications.kind.turnFinished.detail" },
 ] as const;
 
@@ -543,7 +548,7 @@ function RulesSection() {
 }
 
 const CHANNELS_KEY = ["channels"];
-const EMPTY_CHANNELS: Channel[] = [];
+const EMPTY_CHANNELS: Connection[] = [];
 
 function ChannelsSection({
 	client,
@@ -554,22 +559,26 @@ function ChannelsSection({
 }) {
 	const { t } = useTranslation();
 	const router = useRouter();
-	const [bindingChannel, setBindingChannel] = useState<Channel | null>(null);
+	const [binding, setBinding] = useState<{ channel: Connection; space?: ConnectionChannel } | null>(null);
 	const queryClient = useQueryClient();
-	const query = useScreenQuery({ queryKey: CHANNELS_KEY, queryFn: (): Promise<Channel[]> => client!.channels.list(), enabled: Boolean(client) });
+	const query = useScreenQuery({
+		queryKey: CHANNELS_KEY,
+		queryFn: async () => (await client!.connections.list()).connections.filter((item) => isChannelConnectorId(item.connector)),
+		enabled: Boolean(client),
+	});
 	const channels = query.data ?? EMPTY_CHANNELS;
 	const loading = Boolean(client) && query.isPending;
 	const error = !client ? t("settings.channels.connect") : query.error ? query.error.message || t("settings.channels.error") : null;
 	const load = () => query.refetch();
-	const [removeCandidate, setRemoveCandidate] = useState<Channel | null>(null);
+	const [removeCandidate, setRemoveCandidate] = useState<Connection | null>(null);
 	const [removing, setRemoving] = useState(false);
 	const confirmRemove = async () => {
-		if (!client || !removeCandidate || removeCandidate.boundSpace || removing)
+		if (!client || !removeCandidate || removeCandidate.channels.length || removing)
 			return;
 		setRemoving(true);
 		try {
-			await client.channels.delete(removeCandidate.id);
-			queryClient.setQueryData<Channel[]>(CHANNELS_KEY, (current) =>
+			await client.connections.remove(removeCandidate.id);
+			queryClient.setQueryData<Connection[]>(CHANNELS_KEY, (current) =>
 				current?.filter((item) => item.id !== removeCandidate.id),
 			);
 			setRemoveCandidate(null);
@@ -587,7 +596,7 @@ function ChannelsSection({
 	};
 	return (
 		<View className="pt-4">
-			{bindingChannel ? <ChannelBindingSheet key={bindingChannel.id} channel={bindingChannel} onClose={() => setBindingChannel(null)} onChanged={() => { setBindingChannel(null); void load(); }} /> : null}
+			{binding ? <ChannelBindingSheet {...binding} onClose={() => setBinding(null)} onChanged={() => setBinding(null)} /> : null}
 			{loading ? (
 				<LoadingBlock />
 			) : error ? (
@@ -605,20 +614,23 @@ function ChannelsSection({
 							<View key={channel.id} className="min-h-13 flex-row items-center gap-3 bg-surface py-2 pl-4 pr-1">
 								<GroupTile><View className={`size-2 rounded-full ${channelHealthState(channel) === "ready" ? "bg-success" : "bg-warning"}`} /></GroupTile>
 								<View className="min-w-0 flex-1 gap-0.5">
-									<Text numberOfLines={1} className="text-body text-fg">{channel.name}</Text>
+									<Text numberOfLines={1} className="text-body text-fg">{connectionTitle(channel)}</Text>
 									<Text className="text-caption text-fg-muted">
-										{channel.provider} · {t(`settings.channels.health.${channelHealthState(channel)}`)}
+										{isChannelConnectorId(channel.connector) && CONNECTOR_CHANNELS[channel.connector]} · {t(`settings.channels.health.${channelHealthState(channel)}`)}
 									</Text>
-									{channel.boundSpace ? <Pressable accessibilityRole="link" onPress={() => router.push({ pathname: "/space/[spaceId]", params: { spaceId: channel.boundSpace!.id } })} className="min-h-11 justify-center active:opacity-60">
-										<Text className="text-caption text-accent">{t("settings.channels.boundTo", { name: channel.boundSpace.title || channel.boundSpace.id.slice(0, 8) })}</Text>
-									</Pressable> : null}
+									{channel.channels.map((space) => <View key={space.spaceId} className="flex-row items-center">
+										<Pressable accessibilityRole="link" onPress={() => router.push({ pathname: "/space/[spaceId]", params: { spaceId: space.spaceId } })} className="min-h-11 flex-1 justify-center active:opacity-60">
+											<Text className="text-caption text-accent">{t("settings.channels.boundTo", { name: space.spaceName })}</Text>
+										</Pressable>
+										<IconButton name="settings" label={`${t("settings.channels.unbind")} ${space.spaceName}`} onPress={() => setBinding({ channel, space })} />
+									</View>)}
 									{channel.health?.message || channel.health?.detail ? <Text selectable className="text-caption text-fg-muted">{channel.health.message || channel.health.detail}</Text> : null}
 								</View>
-								<IconButton name="settings" label={t(channel.boundSpace ? "settings.channels.unbind" : "settings.channels.bind")} onPress={() => setBindingChannel(channel)} />
-								{!channel.boundSpace ? (
+								{!channel.channels.length ? <IconButton name="settings" label={t("settings.channels.bind")} onPress={() => setBinding({ channel })} /> : null}
+								{!channel.channels.length ? (
 									<IconButton
 										name="trash"
-										label={t("settings.channels.remove", { name: channel.name })}
+										label={t("settings.channels.remove", { name: connectionTitle(channel) })}
 										tone="danger"
 										onPress={() => setRemoveCandidate(channel)}
 									/>
@@ -630,7 +642,7 @@ function ChannelsSection({
 					<ConfirmSheet
 						visible={removeCandidate !== null}
 						title={t("settings.channels.removeSheet.title")}
-						subtitle={removeCandidate?.name}
+						subtitle={removeCandidate ? connectionTitle(removeCandidate) : undefined}
 						message={t("settings.channels.removeSheet.body")}
 						confirmLabel={t("common.remove")}
 						confirmIcon="trash"

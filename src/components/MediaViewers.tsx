@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import { PixelRatio, Platform, Text, View, useWindowDimensions } from "react-native";
+import { useRouter } from "expo-router";
+import { Image, PixelRatio, Platform, Pressable, Text, View, useWindowDimensions } from "react-native";
+import { setImageViewerPayload } from "@/src/data/image-viewer";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
 import { isAudioFile, isVideoFile, modelFormat, videoPosterUrl, type ModelFormat } from "@/src/data/media";
 import { useTranslation } from "@/src/i18n";
@@ -163,6 +165,23 @@ export function MediaPlayer({ url, kind, poster = null }: { url: string; kind: "
     setSupportMultipleWindows={false}
     {...(Platform.OS === "ios" ? { allowsAirPlayForMediaPlayback: true } : {})}
   />;
+}
+
+export function FileImagePreview({ uri, path, onRetry }: { uri: string; path: string; onRetry: () => void }) {
+  const router = useRouter();
+  const { t } = useTranslation();
+  const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
+  if (state === "failed") return <View className="flex-1 items-center justify-center gap-3 p-4">
+    <Text accessibilityRole="alert" className="text-body text-fg">{t("imageViewer.failed")}</Text>
+    <PrimaryButton label={t("common.retry")} onPress={() => { setState("loading"); onRetry(); }} />
+  </View>;
+  return <Pressable className="flex-1 justify-center" accessibilityRole="imagebutton" accessibilityLabel={path} onPress={() => {
+    setImageViewerPayload({ uris: [uri], index: 0 });
+    router.push("/image-viewer");
+  }}>
+    <Image source={{ uri }} resizeMode="contain" className="absolute inset-0" onLoad={() => setState("ready")} onError={() => setState("failed")} />
+    {state === "loading" ? <Loader accessibilityLabel={t("imageViewer.loading")} /> : null}
+  </Pressable>;
 }
 
 export function UrlFilePreview({ url, path, mimeType }: { url: string; path: string; mimeType: string | null }) {

@@ -105,8 +105,6 @@ const SESSION_RESYNC_DEBOUNCE_MS = 250;
 const OUT_OF_SYNC_RESYNC_COOLDOWN_MS = 15_000;
 const REALTIME_UNAVAILABLE_GRACE_MS = 5_000;
 const RUNNING_RELEASE_GRACE_MS = 2_000;
-const REALTIME_RETRY_BASE_MS = 2_000;
-const REALTIME_RETRY_MAX_MS = 30_000;
 
 function withTimeout<T>(promise: Promise<T>, label: string) {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -1584,13 +1582,9 @@ export function AppProvider({
   useEffect(() => {
     if (!client) return;
     const recovery = createRealtimeRecovery({
-      // The SDK exposes no reconnect; subscribing restarts a stopped socket.
-      reconnect: () => client.onUserEvent(() => undefined)(),
+      reconnect: () => client.resumeRealtime(),
       onUnavailableChange: setConnectionUnavailable,
-      isActive: isAppActive,
       graceMs: REALTIME_UNAVAILABLE_GRACE_MS,
-      retryBaseMs: REALTIME_RETRY_BASE_MS,
-      retryMaxMs: REALTIME_RETRY_MAX_MS,
     });
     const stopAppActive = subscribeAppActive((active) => {
       if (active) recovery.foreground();
@@ -1738,6 +1732,9 @@ export function AppProvider({
         space: typeof event.spaceId === "string" ? debugAlias("space", event.spaceId) : null,
         session: typeof event.sessionId === "string" ? debugAlias("session", event.sessionId) : null,
       });
+      if (event.type === "connections.changed" || event.type === "connections.health.changed") {
+        void queryClient.invalidateQueries({ queryKey: ["channels"] });
+      }
       if (event.type === "byok.providers.changed") {
         void queryClient.invalidateQueries({ queryKey: ["byok:providers"] });
         if (queryClient.getQueryData(MODELS_KEY) !== undefined) {

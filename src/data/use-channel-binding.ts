@@ -1,17 +1,17 @@
-import type { Channel, CohubClient, SpaceRecord } from "@neta-art/cohub";
+import type { Connection, CohubClient, SpaceRecord } from "@neta-art/cohub";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "@/src/i18n";
 import { useScreenQuery } from "./query";
 import { listAllSpaces } from "./space-list";
 
-export function useChannelBinding(client: CohubClient | null, channel: Channel, onChanged: () => void) {
+export function useChannelBinding(client: CohubClient | null, channel: Connection, onChanged: () => void) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const spacesQuery = useScreenQuery({
     queryKey: ["space-list", "all"],
     queryFn: (): Promise<SpaceRecord[]> => listAllSpaces(client!),
-    enabled: Boolean(client) && !channel.boundSpace,
+    enabled: Boolean(client) && !channel.channels.length,
   });
   const [saveState, setSaveState] = useState<{ status: "idle" | "saving" } | { status: "failed"; message: string }>({ status: "idle" });
   const saving = saveState.status === "saving";
@@ -22,7 +22,7 @@ export function useChannelBinding(client: CohubClient | null, channel: Channel, 
     if (!client || saving) return;
     setSaveState({ status: "saving" });
     try {
-      if (channel.boundSpace) await client.space(channel.boundSpace.id).channels.unbind(channel.id);
+      if (channel.channels.length) await client.connections.removeChannel(channel.id, spaceId);
       else await client.space(spaceId).channels.bind(channel.id);
       void queryClient.invalidateQueries({ queryKey: ["channels"] });
       setSaveState({ status: "idle" });
@@ -33,7 +33,7 @@ export function useChannelBinding(client: CohubClient | null, channel: Channel, 
   };
   return {
     spaces: spacesQuery.data ?? [],
-    loading: Boolean(client) && !channel.boundSpace && spacesQuery.isPending,
+    loading: Boolean(client) && !channel.channels.length && spacesQuery.isPending,
     saving,
     error: saveError ?? loadError,
     load: async () => {

@@ -17,7 +17,7 @@ export function InboxRow({ item, onOpen, onMarkRead }: { item: InboxItem; onOpen
   const unread = !item.readAt;
   const actor = item.actors[0] ?? null;
   const failed = item.kind === "turn.finished" && item.payload.status === "failed";
-  const spaceName = space?.name?.trim() || item.payload.spaceTitle?.trim() || t("space.fallbackName");
+  const spaceName = item.kind === "gift" ? copy.title : space?.name?.trim() || item.payload.spaceTitle?.trim() || t("space.fallbackName");
   // A person's face is round, a Space's is the squircle the Chats list shows.
   const avatar = actor
     ? <Avatar name={actor.displayName} uri={actor.avatarUrl} size={LIST_AVATAR_SIZE} round />

@@ -1,4 +1,11 @@
-import type { CohubClient } from "@neta-art/cohub";
+import type { CohubClient, SpaceFsFileResponse } from "@neta-art/cohub";
+
+export function fileImageUri(file: SpaceFsFileResponse): string | null {
+  if (!file.mimeType?.toLowerCase().startsWith("image/")) return null;
+  if (file.delivery === "url") return file.url || null;
+  if (file.encoding !== "base64" || !file.content) return null;
+  return `data:${file.mimeType};base64,${file.content}`;
+}
 
 const PATHS_KEPT = 500;
 /** The workspace path behind each loaded image URL, so asking about one names the file rather than a signed URL. */
@@ -14,38 +21,43 @@ function rememberPath(url: string, path: string) {
   if (pathsByUrl.size > PATHS_KEPT) pathsByUrl.delete(pathsByUrl.keys().next().value as string);
 }
 
-/**
- * A URL the device can load for a sandbox image, from one read. Null when the file is missing,
- * unreadable, not typed as an image by the server, or still warming the CDN.
- */
-export async function resolveSandboxImage(client: CohubClient, spaceId: string, path: string): Promise<string | null> {
+type SandboxImage = { url: string; expiresAt?: number };
+
+export async function resolveSandboxImage(client: CohubClient, spaceId: string, path: string): Promise<SandboxImage | null> {
   try {
     const file = await client.space(spaceId).files.read(path);
-    if (!("content" in file) || !file.mimeType?.toLowerCase().startsWith("image/")) return null;
-    if (file.delivery === "url" && file.url) {
-      rememberPath(file.url, path);
-      return file.url;
-    }
-    if (file.encoding !== "base64" || !file.content) return null;
-    const url = `data:${file.mimeType};base64,${file.content}`;
+    if (!("content" in file)) return null;
+    const url = fileImageUri(file);
+    if (!url) return null;
     rememberPath(url, path);
-    return url;
+    return { url, expiresAt: file.urlExpiresAt };
   } catch {
     return null;
   }
 }
 
-/**
- * Query options for one referenced image. Every outcome is final for the signed-in session:
- * `static` also keeps the app's blanket invalidations (foreground, reconnect, sends) from reading
- * again, and the result outlives the Chat; the per-user query client is dropped on sign-out.
- */
+const REFRESH_MARGIN_MS = 60_000;
+type ImageQuery = { state: { data?: SandboxImage | null; dataUpdatedAt: number } };
+
+// Only temporary Runtime links need refreshing. CDN and inline images survive blanket invalidations.
+function imageStaleTime({ state }: ImageQuery): number | "static" {
+  const expiresAt = state.data?.expiresAt;
+  return expiresAt ? Math.max(0, expiresAt - state.dataUpdatedAt - REFRESH_MARGIN_MS) : "static";
+}
+
+function refreshDelay({ state }: ImageQuery): number | false {
+  const expiresAt = state.data?.expiresAt;
+  return expiresAt ? Math.max(5_000, expiresAt - Date.now() - REFRESH_MARGIN_MS) : false;
+}
+
 export function sandboxImageQuery(client: CohubClient | null, spaceId: string | null, path: string) {
   return {
     queryKey: [`space:${spaceId}:message-image:${path}`],
     queryFn: () => resolveSandboxImage(client!, spaceId!, path),
     enabled: Boolean(client && spaceId),
-    staleTime: "static" as const,
+    select: (image: SandboxImage | null) => image?.url ?? null,
+    staleTime: imageStaleTime,
+    refetchInterval: refreshDelay,
     gcTime: Infinity,
     retry: false,
   };

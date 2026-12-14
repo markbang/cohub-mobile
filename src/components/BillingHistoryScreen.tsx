@@ -37,7 +37,7 @@ export function BillingHistoryScreen({ kind }: { kind: "history" | "subscription
           <Text className={`text-subhead font-semibold tabular-nums ${item.amountUsd < 0 ? "text-fg" : "text-success"}`} style={{ maxWidth: "35%" }}>{item.amountUsd > 0 ? "+" : ""}{formatUsd(item.amountUsd)}</Text>
         </SettingsRow>)}</SettingsGroup> : null : data.list.items.map((item) => <SettingsGroup key={item.id}><View className="gap-2 p-4">
           <Text className="text-body font-semibold text-fg">{item.productName}</Text>
-          <Text className="text-caption text-fg-secondary">{billingStatusLabel(item.status)} · {formatUsd(item.amountUsd)} · {item.billingPeriod}</Text>
+          <Text className="text-caption text-fg-secondary">{[billingStatusLabel(item.status), item.amountUsd === null ? null : formatUsd(item.amountUsd), item.billingPeriod].filter(Boolean).join(" · ")}</Text>
           {item.currentPeriodStart || item.currentPeriodEnd ? <Text className="text-caption text-fg-muted">{[item.currentPeriodStart, item.currentPeriodEnd].filter(Boolean).map((date) => new Date(date!).toLocaleDateString()).join(" - ")}</Text> : null}
           {item.cancelAtPeriodEnd ? <Text className="text-caption text-fg-muted">{t("settings.billing.renewalCanceled")}</Text> : null}
           {item.checkoutExpiresAt && item.status === "pending_checkout" ? <Text className="text-caption text-fg-muted">{t("settings.billing.checkoutExpires", { date: new Date(item.checkoutExpiresAt).toLocaleString() })}</Text> : null}

@@ -1,4 +1,4 @@
-import type { Channel, CohubClient } from "@neta-art/cohub";
+import type { Connection, ConnectionAuthorizationStatus, CohubClient } from "@neta-art/cohub";
 
 export const channelProviders = ["discord", "feishu", "wechat", "qq"] as const;
 export type ChannelProvider = typeof channelProviders[number];
@@ -19,23 +19,24 @@ export function missingChannelField(provider: ChannelProvider, draft: ChannelDra
   return null;
 }
 
-export async function createSettingsChannel(client: CohubClient, provider: Exclude<ChannelProvider, "wechat">, draft: ChannelDraft): Promise<void> {
+export async function createSettingsChannel(client: CohubClient, provider: Exclude<ChannelProvider, "wechat">, draft: ChannelDraft): Promise<Connection> {
   const missing = missingChannelField(provider, draft);
   if (missing) throw new Error(`Channel ${missing} is required.`);
-  const credentials = provider === "discord" ? { token: draft.token.trim() }
+  const fields: Record<string, string> = provider === "discord" ? { token: draft.token.trim() }
     : provider === "feishu" ? { appId: draft.appId.trim(), appSecret: draft.secret.trim(), brand: draft.brand }
     : { appId: draft.appId.trim(), clientSecret: draft.secret.trim() };
-  await client.channels.create({ provider, name: draft.name.trim(), credentials });
+  return client.connections.create({ connector: `${provider}_bot`, fields });
 }
 
-export function channelHealthState(channel: Channel): NonNullable<Channel["health"]>["state"] {
-  return channel.health?.state ?? (channel.boundSpace ? "connecting" : "unbound");
+export function channelHealthState(channel: Connection): NonNullable<Connection["health"]>["state"] {
+  if (channel.status === "needs_reauth") return "error";
+  return channel.health?.state ?? (channel.channels.length ? "connecting" : "unbound");
 }
 
-type WeChatStatus = Awaited<ReturnType<CohubClient["channels"]["waitWeChatLogin"]>>;
+type WeChatStatus = ConnectionAuthorizationStatus | { state: "expired" };
 
-// SDK long polls cannot be aborted. Cancellation suppresses their results and prevents the next request.
-export function createWeChatLoginPoller(wait: CohubClient["channels"]["waitWeChatLogin"]) {
+// Cancellation suppresses late results and prevents the next request.
+export function createWeChatLoginPoller(api: Pick<CohubClient["connections"], "getAuthorization" | "submitAuthorizationCode">) {
   let generation = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const stop = () => { generation += 1; clearTimeout(timer); };
@@ -46,12 +47,12 @@ export function createWeChatLoginPoller(wait: CohubClient["channels"]["waitWeCha
       const current = generation;
       const poll = async (code?: string): Promise<void> => {
         if (current !== generation) return;
-        if (Date.now() >= expiresAt) { onStatus({ connected: false, expired: true, message: "" }); return; }
+        if (Date.now() >= expiresAt) { onStatus({ state: "expired" }); return; }
         try {
-          const status = await wait({ sessionKey, verifyCode: code });
+          const status = await (code ? api.submitAuthorizationCode(sessionKey, code) : api.getAuthorization(sessionKey));
           if (current !== generation) return;
           onStatus(status);
-          if (!status.connected && !status.expired && !status.needVerifyCode) {
+          if (status.state === "pending" || status.state === "consented") {
             timer = setTimeout(() => void poll(), 1200);
           }
         } catch (error) {

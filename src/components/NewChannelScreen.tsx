@@ -1,6 +1,8 @@
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useState } from "react";
-import { Image, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { SvgXml } from "react-native-svg";
+import { useToast } from "@/src/components/Toast";
+import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { SettingsRow } from "@/src/components/SettingsRow";
 import { useAppActions } from "@/src/data/context";
@@ -31,7 +33,11 @@ function ChannelForm({ provider }: { provider: ChannelProvider }) {
   const { t } = useTranslation();
   const theme = useAppTheme();
   const insets = useSafeAreaInsets();
-  const onCreated = useCallback(() => router.dismissTo("/settings/channels"), [router]);
+  const toast = useToast();
+  const onCreated = useCallback((named: boolean) => {
+    if (!named) toast({ title: t("settings.channels.nameFailed"), tone: "danger" });
+    router.dismissTo("/settings/channels");
+  }, [router, t, toast]);
   const { draft, setDraft, login, busy, error, submit, verify, cancelLogin } = useNewChannel(client, provider, onCreated);
   const [code, setCode] = useState("");
   const [qrError, setQrError] = useState(false);
@@ -58,8 +64,7 @@ function ChannelForm({ provider }: { provider: ChannelProvider }) {
         options={[{ value: "feishu", label: "Feishu" }, { value: "lark", label: "Lark" }]}
       /> : null}
       {login ? <View className="gap-3 items-center">
-        {!login.expired ? <Image key={login.sessionKey} source={{ uri: login.qrDataUrl }} accessibilityLabel={t("settings.channels.qr")} resizeMode="contain" onError={() => setQrError(true)} onLoad={() => setQrError(false)} // design-system: QR codes need a white plate to scan in dark themes.
-          style={{ width: "100%", maxWidth: 280, aspectRatio: 1, backgroundColor: "#ffffff" }} /> : null}
+        {!login.expired ? <SvgXml xml={login.qr} accessibilityLabel={t("settings.channels.qr")} width={240} height={240} onError={() => setQrError(true)} /> : null}
         <Text accessibilityLiveRegion="polite" className="text-body text-fg-secondary text-center">{login.expired ? t("settings.channels.expired") : login.message}</Text>
         {qrError ? <Text accessibilityRole="alert" className="text-caption text-danger">{t("settings.channels.qrError")}</Text> : null}
       </View> : null}

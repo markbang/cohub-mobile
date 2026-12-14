@@ -34,7 +34,7 @@ export function useSpaceListOwner(client: CohubClient | null, userKey: string, s
     if (!client) throw new Error("Still connecting. Try again in a moment.");
     await hydration.current;
     try {
-      const data = await client.search.overview({ spaceLimit: 50, recentSpaceIds: recentSpaceVisits(store.getState().spaceVisits, Date.now()).map((visit) => visit.spaceId) });
+      const data = await client.search.overview({ spaceLimit: 50, recentSpaces: recentSpaceVisits(store.getState().spaceVisits, Date.now()).map(({ spaceId, timestamp }) => ({ id: spaceId, timestamp })) });
       await saveSpaceListCache(userKey, data);
       return data;
     } catch {

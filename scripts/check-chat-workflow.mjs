@@ -65,7 +65,7 @@ import { createSendQueue, followupPreviewText, isQueuedMessageTurn, joinReturned
 import { classifySaveConflict, isEditableTextFile, isFileConflictError, isMarkdownFile } from "../src/data/code-file.ts";
 import { detectCodeLanguage, resolveCodeLanguage } from "../src/data/code-language.ts";
 import { StreamingCodeTokenizer } from "../src/data/code-highlight-stream.ts";
-import { connectionDisplayState, createRealtimeRecovery, createSessionResyncCoordinator, isTransportRecovery, withSettledClose } from "../src/data/session-reconnect.ts";
+import { connectionDisplayState, createRealtimeRecovery, createSessionResyncCoordinator, isTransportRecovery } from "../src/data/session-reconnect.ts";
 import { PANEL_SWIPE_ACTIVATION_PX, PANEL_SWIPE_VERTICAL_SLOP_PX, panelForScrollOffset, panelSwipeTarget } from "../src/data/space-panel-pager.ts";
 import { createLimiter } from "../src/data/space-session-counts.ts";
 import { cacheRetentionCutoff, DEFAULT_CACHE_RETENTION } from "../src/data/cache-retention.ts";
@@ -79,7 +79,7 @@ import { appDevicesRequest, appHostScript, appNavigationRequest, appRuntimeSigna
 import { dailyViews, promotionUrl, withCohubBar } from "../src/data/app-manage.ts";
 import { imageThumbnailUrl, modelFormat } from "../src/data/media.ts";
 import { createRelatedSessionStore, sentBy, sentFrom, sentSessions } from "../src/data/related-sessions.ts";
-import { resolveSandboxImage, sandboxImageQuery } from "../src/data/sandbox-images.ts";
+import { fileImageUri, resolveSandboxImage, sandboxImageQuery } from "../src/data/sandbox-images.ts";
 import { COHUB_WEB_ORIGIN_SOURCE as MESSAGE_LINK_ORIGIN_SOURCE, messageMarkdownImages, resolveMessageLink, workspaceFilePath } from "../src/data/message-links.ts";
 import { applyInboxChanged, applyInboxRead, hasInboxUnreadFor, INBOX_SUMMARY_KEY, inboxCopy, inboxListKey, inboxTarget, inboxUnreadLabel, isInboxChanged, markInboxRead, upsertInboxItems } from "../src/data/inbox.ts";
 import { applyComposerDisplayEdit, COHUB_WEB_ORIGIN_SOURCE, draftMentions, extractSpaceMentions, mentionDisplayText, detectSpaceMentionTrigger, findCohubLinks, restoreDraftMentions, insertSpaceMention, replaceCohubLinks, selectSpaceMentionSuggestions, textMatchScore } from "../src/data/space-mentions.ts";
@@ -293,48 +293,50 @@ assert.equal(missingChannelField("qq", { ...channelDraft, appId: " " }), "appId"
 assert.equal(missingChannelField("feishu", { ...channelDraft, secret: " " }), "secret");
 assert.equal(missingChannelField("wechat", { ...channelDraft, token: "", appId: "", secret: "" }), null);
 const channelCreates = [];
-const channelClient = { channels: { create: async (input) => channelCreates.push(input) } };
+const channelClient = { connections: { create: async (input) => channelCreates.push(input) } };
 for (const provider of ["discord", "feishu", "qq"]) await createSettingsChannel(channelClient, provider, channelDraft);
 assert.deepEqual(channelCreates, [
-  { provider: "discord", name: "My bot", credentials: { token: "token" } },
-  { provider: "feishu", name: "My bot", credentials: { appId: "app", appSecret: "secret", brand: "lark" } },
-  { provider: "qq", name: "My bot", credentials: { appId: "app", clientSecret: "secret" } },
+  { connector: "discord_bot", fields: { token: "token" } },
+  { connector: "feishu_bot", fields: { appId: "app", appSecret: "secret", brand: "lark" } },
+  { connector: "qq_bot", fields: { appId: "app", clientSecret: "secret" } },
 ]);
 await assert.rejects(createSettingsChannel(channelClient, "discord", { ...channelDraft, token: "" }), /token is required/);
 assert.equal(channelCreates.length, 3, "invalid channel credentials never reach the SDK");
-assert.equal(channelHealthState({ status: "active", boundSpace: null }), "unbound");
-assert.equal(channelHealthState({ status: "active", boundSpace: { id: "space" } }), "connecting");
+assert.equal(channelHealthState({ status: "active", channels: [] }), "unbound");
+assert.equal(channelHealthState({ status: "active", channels: [{ spaceId: "space" }] }), "connecting");
+assert.equal(channelHealthState({ status: "needs_reauth", channels: [] }), "error");
 assert.equal(channelHealthState({ health: { state: "error" } }), "error");
 
 const loginEvents = [];
 const loginRequests = [];
-const loginPoller = createWeChatLoginPoller((input) => new Promise((resolve, reject) => loginRequests.push({ input, resolve, reject })));
+const loginRequest = (sessionKey, verifyCode) => new Promise((resolve, reject) => loginRequests.push({ input: { sessionKey, verifyCode }, resolve, reject }));
+const loginPoller = createWeChatLoginPoller({ getAuthorization: loginRequest, submitAuthorizationCode: loginRequest });
 const reportLogin = (status) => loginEvents.push(status);
 const reportLoginError = (error) => loginEvents.push(error);
 const flushLogin = async () => { await Promise.resolve(); await Promise.resolve(); };
 mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000 });
 loginPoller.start("old", 20000, reportLogin, reportLoginError);
 loginPoller.stop();
-loginRequests[0].resolve({ connected: true, message: "connected" });
+loginRequests[0].resolve({ state: "completed" });
 await flushLogin();
 assert.equal(loginEvents.length, 0, "leaving the screen suppresses a late success");
 loginPoller.start("new", 20000, reportLogin, reportLoginError);
-loginRequests[1].resolve({ connected: false, needVerifyCode: true, message: "code" });
+loginRequests[1].resolve({ state: "code_required" });
 await flushLogin();
 mock.timers.tick(1200);
 assert.equal(loginRequests.length, 2, "verification pauses polling");
 loginPoller.start("new", 20000, reportLogin, reportLoginError, "123456");
 assert.deepEqual(loginRequests[2].input, { sessionKey: "new", verifyCode: "123456" });
-loginRequests[2].resolve({ connected: false, message: "confirming" });
+loginRequests[2].resolve({ state: "consented" });
 await flushLogin();
 mock.timers.tick(1200);
 assert.deepEqual(loginRequests[3].input, { sessionKey: "new", verifyCode: undefined }, "verification codes are sent once");
-loginRequests[3].resolve({ connected: true, message: "connected" });
+loginRequests[3].resolve({ state: "completed" });
 await flushLogin();
 mock.timers.tick(1200);
 assert.equal(loginRequests.length, 4, "successful login stops polling");
 loginPoller.start("expired", 1000, reportLogin, reportLoginError);
-assert.equal(loginEvents.at(-1).expired, true);
+assert.equal(loginEvents.at(-1).state, "expired");
 assert.equal(loginRequests.length, 4, "expired logins make no network request");
 loginPoller.start("failed", 20000, reportLogin, reportLoginError);
 const loginError = new Error("Network unavailable");
@@ -1016,6 +1018,7 @@ for (const [tab, component, expectedRequests] of [
     useRouter: () => ({ back() {} }), useLocalSearchParams: () => ({ spaceId: "space", path: filePath }),
     firstParam: (value) => value ?? "", ...appHooks(() => ({ client })), useToast: () => () => {},
     usePreventRemove: (enabled, callback) => { guard = { enabled, callback }; },
+    fileImageUri, modelFormat, FileImagePreview: "FileImagePreview", UrlFilePreview: "UrlFilePreview",
     Alert: { alert: (...args) => alerts.push(args) }, detectCodeLanguage: () => "text", isEditableTextFile, isFileConflictError, classifySaveConflict, isMarkdownFile, isSpaceFsSymlink: (value) => value.kind === "symlink",
     MenuPresence: "MenuPresence", MenuAnchor: "MenuAnchor", AnchoredActionMenu: "AnchoredActionMenu", MAX_EDITABLE_CODE_BYTES: 512 * 1024, CodeBlock: "CodeBlock", CodeEditor: "CodeEditor", MarkdownDocument: "MarkdownDocument", SaveBanner: "SaveBanner", FileError: "FileError", Loader: "Loader", LoadingState: "LoadingState", ListEdgeLoader: "ListEdgeLoader",
   });
@@ -1053,6 +1056,41 @@ for (const [tab, component, expectedRequests] of [
   assert.deepEqual(render().filter((node) => ["MarkdownDocument", "CodeBlock"].includes(node.type)).map((node) => [node.type, node.props.markdown]), [["MarkdownDocument", file.content]], "Markdown files preview rendered");
   actions().find((node) => node.props.label === "file.edit").props.onPress();
   assert.equal(render().find((node) => node.type === "CodeEditor").props.value, file.content, "Markdown files edit their source");
+  actions().find((node) => node.props.label === "file.cancelEditing").props.onPress();
+  Object.assign(file, { kind: "binary", encoding: "base64", mimeType: "image/png", content: "AAAA", delivery: "inline" });
+  filePath = "small.png";
+  render(); await flushSync();
+  assert.equal(render().find((node) => node.type === "FileImagePreview").props.uri, "data:image/png;base64,AAAA");
+  assert.equal(actions().some((node) => node.props.label === "file.openExternally"), false);
+  Object.assign(file, { content: "", delivery: "url", url: "https://example.com/stream" });
+  filePath = "large.png";
+  render(); await flushSync();
+  assert.equal(render().find((node) => node.type === "FileImagePreview").props.uri, file.url);
+  runner.unmount();
+}
+
+// Inline content stays in the viewer payload, never in a navigation URL.
+{
+  const runner = createScreenHooks();
+  const uri = "data:image/png;base64,AAAA";
+  const routes = [];
+  let payload;
+  let retries = 0;
+  const preview = loadChromeComponent("../src/components/MediaViewers.tsx", "FileImagePreview", {
+    ...formScope, ...runner.hooks, Image: "Image", Pressable: "Pressable", Loader: "Loader",
+    useRouter: () => ({ push: (route) => routes.push(route) }), setImageViewerPayload: (value) => { payload = value; },
+  });
+  const render = () => chromeNodes(runner.render(() => preview({ uri, path: "small.png", onRetry: () => retries++ })));
+  const image = () => render().find((node) => node.type === "Image");
+  assert.equal(image().props.source.uri, uri);
+  image().props.onError();
+  render().find((node) => node.type === "PrimaryButton").props.onPress();
+  assert.equal(retries, 1);
+  image().props.onLoad();
+  assert.equal(render().some((node) => node.type === "Loader"), false);
+  render().find((node) => node.type === "Pressable").props.onPress();
+  assert.deepEqual(routes, ["/image-viewer"]);
+  assert.deepEqual(payload, { uris: [uri], index: 0 });
   runner.unmount();
 }
 
@@ -3395,44 +3433,12 @@ assert.equal(connectionDisplayState({ state: "reconnecting" }), "reconnecting");
 
 mock.timers.enable({ apis: ["setTimeout"] });
 try {
-  // A pong-timeout close on a dead link must reach the SDK without waiting for the peer.
-  class FakeSocket {
-    static CONNECTING = 0; static OPEN = 1; static CLOSING = 2; static CLOSED = 3;
-    readyState = FakeSocket.OPEN;
-    onclose = null;
-    close() { this.readyState = FakeSocket.CLOSING; }
-  }
-  const Socket = withSettledClose(FakeSocket, 3_000);
-  const closes = [];
-  const dead = new Socket();
-  dead.onclose = (event) => closes.push(event.code);
-  dead.close(4002, "pong timeout");
-  mock.timers.tick(2_999);
-  assert.deepEqual(closes, []);
-  mock.timers.tick(1);
-  assert.deepEqual(closes, [4002]);
-  const healthy = new Socket();
-  healthy.onclose = (event) => closes.push(event.code);
-  healthy.close(4002, "pong timeout");
-  healthy.readyState = FakeSocket.CLOSED;
-  mock.timers.tick(3_000);
-  assert.deepEqual(closes, [4002], "a native close settles the socket itself");
-} finally {
-  mock.timers.reset();
-}
-
-mock.timers.enable({ apis: ["setTimeout"] });
-try {
   let reconnects = 0;
-  let active = true;
   const unavailable = [];
   const recovery = createRealtimeRecovery({
     reconnect: () => { reconnects += 1; },
     onUnavailableChange: (value) => unavailable.push(value),
-    isActive: () => active,
     graceMs: 5_000,
-    retryBaseMs: 2_000,
-    retryMaxMs: 30_000,
   });
   recovery.update({ state: "closed", willReconnect: true });
   mock.timers.tick(60_000);
@@ -3441,20 +3447,15 @@ try {
   mock.timers.tick(2_000);
   recovery.update({ state: "open" });
   mock.timers.tick(10_000);
-  assert.deepEqual([reconnects, unavailable], [1, []], "a quick recovery never shows the banner");
-  recovery.update({ state: "closed", willReconnect: false });
-  mock.timers.tick(2_000);
-  recovery.update({ state: "closed", willReconnect: false });
-  mock.timers.tick(4_000);
-  assert.deepEqual([reconnects, unavailable], [3, [true]], "retries back off while the banner stays up");
-  active = false;
+  assert.deepEqual([reconnects, unavailable], [0, []], "a quick recovery never shows the banner");
+  recovery.foreground();
+  assert.equal(reconnects, 1, "foreground probes even a seemingly open socket");
   recovery.update({ state: "closed", willReconnect: false });
   mock.timers.tick(8_000);
-  assert.equal(reconnects, 3, "no retries in the background");
-  active = true;
+  assert.deepEqual([reconnects, unavailable], [1, [true]], "no retry loop after the SDK stops");
   recovery.foreground();
   recovery.update({ state: "open" });
-  assert.deepEqual([reconnects, unavailable], [4, [true, false]]);
+  assert.deepEqual([reconnects, unavailable], [2, [true, false]]);
   recovery.dispose();
 } finally {
   mock.timers.reset();
@@ -5462,7 +5463,7 @@ for (const notFile of ["#top", "//cdn.example/a.png", "www.example.com/a.png", "
   assert.equal(linked.markdown, "[a](https://example.com) [y.png more](https://example.com/2)", "an image inside a link's text becomes text, never a nested link or an image box");
 }
 
-// Sandbox image loading: one read per path; every unresolved outcome is final.
+// Permanent sandbox images are read once; temporary Runtime links refresh before expiry.
 {
   const reads = [];
   const responses = {
@@ -5473,8 +5474,8 @@ for (const notFile of ["#top", "//cdn.example/a.png", "www.example.com/a.png", "
     "fake.png": { content: "hi", delivery: "inline", mimeType: "text/plain", encoding: "utf-8" },
   };
   const client = { space: (spaceId) => ({ files: { read: async (path) => { reads.push(`${spaceId}:${path}`); if (path.startsWith("/")) throw Object.assign(new Error("invalid path"), { status: 400 }); if (!(path in responses)) throw Object.assign(new Error("not found"), { status: 404 }); return responses[path]; } } }) };
-  assert.equal(await resolveSandboxImage(client, "s", "a.png"), "https://cdn.example/a.png");
-  assert.equal(await resolveSandboxImage(client, "s", "small.png"), "data:image/png;base64,AAAA");
+  assert.equal((await resolveSandboxImage(client, "s", "a.png")).url, "https://cdn.example/a.png");
+  assert.equal((await resolveSandboxImage(client, "s", "small.png")).url, "data:image/png;base64,AAAA");
   for (const path of ["big.png", "photo.heic", "fake.png", "missing.png"]) assert.equal(await resolveSandboxImage(client, "s", path), null, path);
   reads.length = 0;
   // Mounted like the app's provider, with createAppQueryClient's defaults, so focus and online changes reach the cache.
@@ -5503,6 +5504,17 @@ for (const notFile of ["#top", "//cdn.example/a.png", "www.example.com/a.png", "
   assert.equal(reads.length, paths.length, "foreground, reconnect, invalidation, and a remount after the app's GC interval read nothing again, including a preparing or missing file");
   assert.equal(queryClient.getQueryData(sandboxImageQuery(client, "s", "big.png").queryKey), null, "a preparing file is cached as unavailable");
   unsubscribe.forEach((stop) => stop());
+  responses["local.png"] = { ...responses["a.png"], url: "https://example.com/old", urlExpiresAt: Date.now() + 30_000 };
+  const local = new QueryObserver(queryClient, sandboxImageQuery(client, "s", "local.png"));
+  const stopLocal = local.subscribe(() => {});
+  await flushSync();
+  assert.equal(local.getCurrentResult().data, "https://example.com/old");
+  responses["local.png"] = { ...responses["a.png"], url: "https://example.com/new", urlExpiresAt: Date.now() + 7_200_000 };
+  focusManager.setFocused(false);
+  focusManager.setFocused(true);
+  await flushSync();
+  assert.equal(local.getCurrentResult().data, "https://example.com/new", "foreground replaces a nearly expired Local Space image URL");
+  stopLocal();
   focusManager.setFocused(undefined);
   queryClient.unmount();
   queryClient.clear();
@@ -6676,6 +6688,9 @@ assert.equal(await relay.relayToBot(client, { spaceId: "bot", sessionId: "work",
   const mention = inboxCopy(item("m", { payload: { spaceTitle: "Finance", sessionTitle: `Ask @[Hana Ito](cohub://users/${USER})`, preview: `@[Alex](cohub://users/${USER}) **check** this` } }), t);
   assert.deepEqual(mention, { title: `inbox.mentionedIn{"actor":"Hana Ito","where":"Ask @Hana Ito"}`, body: "@Alex check this" }, "people mentions read as @Name in the title and preview");
   assert.equal(inboxCopy(item("f", { kind: "turn.finished", actors: [], payload: { spaceTitle: null, sessionTitle: null, preview: null, status: "failed", durationMs: null, stepCount: null } }), t).title, `inbox.turnFailed{"subject":"inbox.yourTask"}`, "a failed task without a title still says what failed");
+  for (const event of ["claimed", "received", "delivered", "refunded"]) {
+    assert.deepEqual(inboxCopy(item("gift", { kind: "gift", payload: { event, amountUsd: 5, message: "Thanks!" } }), t), { title: `inbox.gift.${event}{"amount":"$5.00"}`, body: "Thanks!" });
+  }
   assert.equal(inboxCopy(item("u", { kind: "future.kind" }), t), null, "a kind this build cannot word has no copy");
   assert.deepEqual(inboxTarget({ spaceId: "space", sessionId: "chat-a" }), { kind: "chat", sessionId: "chat-a", spaceId: "space" });
   assert.deepEqual(inboxTarget({ spaceId: "space", sessionId: null }), { kind: "space", spaceId: "space" });

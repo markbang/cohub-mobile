@@ -1,6 +1,7 @@
 import { isNotificationKind, type ChannelEnvelope, type CohubClient, type InboxChangedEvent, type InboxItem, type InboxReadTarget, type InboxSummary, type Notice } from "@neta-art/cohub";
 import type { QueryClient } from "@tanstack/react-query";
 import type { Translate } from "@/src/i18n/core";
+import { formatUsd } from "./space-wallet";
 import { markdownPlainText } from "./markdown-plain";
 import { mentionDisplayText } from "./space-mentions";
 
@@ -134,6 +135,10 @@ export function inboxUnreadLabel(unread: number, cap: number) {
 
 export function inboxCopy(notice: Notice, t: Translate): { title: string; body: string } | null {
   if (!isNotificationKind(notice.kind)) return null;
+  if (notice.kind === "gift") {
+    const { event, amountUsd, message } = notice.payload;
+    return { title: t(`inbox.gift.${event}`, { amount: formatUsd(amountUsd) }), body: message?.trim() ?? "" };
+  }
   const where = mentionDisplayText(notice.payload.sessionTitle || notice.payload.spaceTitle || "").replace(/\s+/g, " ").trim();
   const body = markdownPlainText(mentionDisplayText(notice.payload.preview ?? "")).replace(/\s+/g, " ").trim();
   if (notice.kind === "mention") {

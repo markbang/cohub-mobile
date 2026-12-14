@@ -31,49 +31,16 @@ export function isTransportRecovery(previous: ConnectionState, next: ConnectionS
   return previous === "reconnecting" || previous === "closed" || previous === "error";
 }
 
-/**
- * OkHttp waits up to 60 s for the peer's close frame, so a pong-timeout close on a
- * dead link would delay the SDK's reconnect that long. Report overdue closes locally.
- */
-export function withSettledClose(Base: typeof WebSocket, settleMs: number): typeof WebSocket {
-  return class SettledCloseWebSocket extends Base {
-    override close(code?: number, reason?: string) {
-      const live = this.readyState === Base.CONNECTING || this.readyState === Base.OPEN;
-      super.close(code, reason);
-      if (!live) return;
-      setTimeout(() => {
-        if (this.readyState === Base.CLOSED) return;
-        this.onclose?.call(this, { code: code ?? 1000, reason: reason ?? "", wasClean: false } as CloseEvent);
-      }, settleMs);
-    }
-  };
-}
-
 type RealtimeRecoveryOptions = {
   reconnect: () => void;
   onUnavailableChange: (unavailable: boolean) => void;
-  isActive: () => boolean;
   graceMs: number;
-  retryBaseMs: number;
-  retryMaxMs: number;
 };
 
-/**
- * The SDK stops reconnecting after two failed token reads during socket auth,
- * which a slow mobile network causes as readily as a revoked session. Retry a
- * stopped socket with backoff, and report it only after a grace period.
- */
+// The SDK owns transport retries. Only surface a stopped connection after a grace period.
 export function createRealtimeRecovery(options: RealtimeRecoveryOptions) {
-  let retryTimer: ReturnType<typeof setTimeout> | null = null;
   let graceTimer: ReturnType<typeof setTimeout> | null = null;
-  let attempt = 0;
-  let stopped = false;
   let unavailable = false;
-
-  const clearRetry = () => {
-    if (retryTimer !== null) clearTimeout(retryTimer);
-    retryTimer = null;
-  };
   const clearGrace = () => {
     if (graceTimer !== null) clearTimeout(graceTimer);
     graceTimer = null;
@@ -87,38 +54,20 @@ export function createRealtimeRecovery(options: RealtimeRecoveryOptions) {
   return {
     update(snapshot: ConnectionStateSnapshot) {
       if (snapshot.state === "open") {
-        attempt = 0;
-        stopped = false;
-        clearRetry();
         clearGrace();
         setUnavailable(false);
         return;
       }
       if (snapshot.state !== "closed" || snapshot.willReconnect === true) return;
-      stopped = true;
       if (!unavailable && graceTimer === null) {
         graceTimer = setTimeout(() => {
           graceTimer = null;
           setUnavailable(true);
         }, options.graceMs);
       }
-      clearRetry();
-      const delay = Math.min(options.retryBaseMs * 2 ** attempt, options.retryMaxMs);
-      attempt += 1;
-      retryTimer = setTimeout(() => {
-        retryTimer = null;
-        if (options.isActive()) options.reconnect();
-      }, delay);
     },
-    foreground() {
-      if (!stopped) return;
-      clearRetry();
-      options.reconnect();
-    },
-    dispose() {
-      clearRetry();
-      clearGrace();
-    },
+    foreground: options.reconnect,
+    dispose: clearGrace,
   };
 }
 
