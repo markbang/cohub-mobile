@@ -1,4 +1,6 @@
 import { useRouter } from "expo-router";
+import { Slider } from "@expo/ui/community/slider";
+import { useState } from "react";
 import { Pressable, ScrollView, Text, View, useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ACCENTS, ACCENT_IDS, type AccentId } from "@/src/design/accents";
@@ -16,10 +18,12 @@ import {
   useFontScalePreference,
   usePureBlackPreference,
   useThemePreference,
+  typography,
 } from "@/src/theme";
 import { useTranslation, type TranslationKey } from "@/src/i18n";
-import { AppSwitch, AppIcon, Segmented, SettingsGroup, TopBar, Screen, SectionHeader } from "@/src/ui";
+import { AppSwitch, AppIcon, PrimaryButton, Segmented, SettingsGroup, TopBar, Screen, SectionHeader } from "@/src/ui";
 import { SettingsRow } from "@/src/components/SettingsRow";
+import { AdaptiveSheet } from "@/src/components/AdaptiveSheet";
 
 const THEME_OPTIONS: { value: ThemePreference; labelKey: TranslationKey; icon: "monitor" | "sun" | "moon" }[] = [
   { value: "system", labelKey: "appearance.theme.system", icon: "monitor" },
@@ -72,6 +76,7 @@ export function AppearanceContent() {
   const preference = useThemePreference();
   const pureBlack = usePureBlackPreference();
   const fontScalePreference = useFontScalePreference();
+  const [textSizeOpen, setTextSizeOpen] = useState(false);
   const accent = useAccentPreference();
   const { width } = useWindowDimensions();
   const previewWidth = Math.max(108, Math.min(124, (width - 48) / 3.05));
@@ -138,23 +143,49 @@ export function AppearanceContent() {
       </View>
 
       <SectionHeader title={t("appearance.section.textSize")} />
-      <Segmented
-        className="mx-4"
-        options={TEXT_SIZE_OPTIONS.map((option) => ({ value: option.value, label: t(option.labelKey) }))}
-        value={fontScalePreference}
-        onChange={(value) => void setFontScalePreference(value)}
-      />
-      <View className="mt-3">
-        <SettingsGroup>
-          <View className="flex-row items-center gap-3 bg-surface px-4 py-3">
-            <AppIcon name="type" size={20} tone="muted" />
-            <View className="min-w-0 flex-1 gap-0.5">
-              <Text className="text-chat text-fg">{t("appearance.textPreview.sample")}</Text>
-              <Text className="text-caption text-fg-muted">{t("appearance.textPreview.body")}</Text>
-            </View>
+      <SettingsGroup>
+        <SettingsRow
+          icon="type"
+          title={t("appearance.section.textSize")}
+          detail={t(TEXT_SIZE_OPTIONS.find((option) => option.value === fontScalePreference)?.labelKey ?? "appearance.textSize.default")}
+          last
+          onPress={() => setTextSizeOpen(true)}
+        />
+      </SettingsGroup>
+      <AdaptiveSheet
+        visible={textSizeOpen}
+        title={t("appearance.textSize.sheetTitle")}
+        onClose={() => setTextSizeOpen(false)}
+        detent="fit"
+        scrollable={false}
+        footer={<PrimaryButton label={t("common.done")} onPress={() => setTextSizeOpen(false)} />}
+      >
+        <Text className="mb-1 text-center text-subhead text-fg-muted">{t("appearance.textSize.previewTitle")}</Text>
+        <Text className="mb-5 text-center text-caption text-fg-faint">{t("appearance.textSize.previewSubtitle")}</Text>
+        <Text className="mb-4 text-chat leading-relaxed text-fg">{t("appearance.textSize.previewBody")}</Text>
+        <View className="mb-2 flex-row items-center justify-between">
+          <Text className="text-subhead text-fg-muted">{t("appearance.textSize.bodySize")}</Text>
+          <Text className="text-subhead font-semibold tabular-nums text-fg">{Math.round(typography.chatBody.fontSize)} px</Text>
+        </View>
+        <View className="flex-row items-center gap-3 pb-2">
+          <Text accessibilityElementsHidden className="text-body text-fg">A</Text>
+          <View className="flex-1">
+            <Slider
+              accessibilityLabel={t("appearance.section.textSize")}
+              minimumValue={0}
+              maximumValue={TEXT_SIZE_OPTIONS.length - 1}
+              step={1}
+              value={TEXT_SIZE_OPTIONS.findIndex((option) => option.value === fontScalePreference)}
+              onValueChange={(value) => {
+                const option = TEXT_SIZE_OPTIONS[Math.max(0, Math.min(TEXT_SIZE_OPTIONS.length - 1, Math.round(value)))];
+                if (option) void setFontScalePreference(option.value);
+              }}
+              testID="appearance-text-size-slider"
+            />
           </View>
-        </SettingsGroup>
-      </View>
+          <Text accessibilityElementsHidden className="text-title text-fg">A</Text>
+        </View>
+      </AdaptiveSheet>
 
       <SectionHeader title={t("appearance.section.palette")} />
       <SettingsGroup>
