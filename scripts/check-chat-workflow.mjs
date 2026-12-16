@@ -37,6 +37,7 @@ import { createNewChatDraft } from "../src/data/new-chat-draft.ts";
 import { BOT_BUBBLE_INSET, BOT_TIME_GAP_MS, BOT_TURN_GAP, botContextWindow, botContextWindowFrom, botDirectory, botEntries, botExchange, botExchangeText, botMessageSpace, botModelFrom, botNoteSpace, botPlacements, botVoice, isBotSpace, latestBotNote, pinnedBotEntries, PRIMARY_BOT_SLUG, relayContent, turnModelSelection } from "../src/data/bot-mode.ts";
 import { firstCatalogModel } from "../src/model-catalog.ts";
 import { createSendFlight, interpolateSendBubbleRect, isSendBubbleMessage, measureSendBubbleSource } from "../src/ui/send-bubble-motion.ts";
+import { previewLayout, previewPosition, previewWords } from "../src/ui/text-preview-layout.ts";
 import { motion } from "../src/motion.ts";
 import { getResourcePinState, invalidateResourcePinReads, isResourcePinned, setResourcePin } from "../src/data/resource-pins.ts";
 import { createOptimisticWrites } from "../src/data/optimistic-write.ts";
@@ -4214,6 +4215,21 @@ const overflowInput = { text: "word ".repeat(45), lineHeight, textPadding: COMPO
 const overflowHeight = Math.max(30, estimateComposerContentHeight("word ".repeat(45), lineHeight, COMPOSER_TEXT_PADDING));
 assert.equal(getComposerLayout({ ...overflowInput, measure: { inline: overflowHeight, wide: overflowHeight } }).scrollEnabled, true, "the estimate alone unsticks the overflow signal when the native measurement is stale");
 assert.equal(getComposerLayout({ ...overflowInput, measure: { inline: overflowHeight, wide: overflowHeight } }).height, 108, "the estimated overflow still respects the collapsed height cap, in whole lines");
+{
+  const sizes = [{ fontSize: 15, lineHeight: 21 }, { fontSize: 20, lineHeight: 28 }];
+  const { runs, stride, lines } = previewLayout(previewWords("On the road", false), [24, 32, 44], 6, 96, sizes);
+  assert.deepEqual(lines, [1, 2]);
+  assert.deepEqual(runs.map((run) => run.text), ["On the", "road"]);
+  const position = (progress, copy = 0) => previewPosition(runs[1].offsets, stride, progress, copy);
+  assert.deepEqual(position(0), { x: 51, line: 0 });
+  assert.deepEqual(position(1), { x: 0, line: 1 });
+  assert.ok(position(0.75).x > 96 && position(0.75, 1).x < 0, "the word crosses opposite edges, never diagonally through the paragraph");
+  assert.equal(position(0.75).line, position(0.75, 1).line, "both edge copies share a baseline");
+  assert.equal(position(0.75).x - position(0.75, 1).x, stride);
+  assert.ok(position(0.5).x < position(0.75).x, "shrinking retraces the same path");
+  assert.deepEqual(previewWords("行舟，入夜。", true), ["行", "舟，", "入", "夜。"]);
+}
+
 // The capsule: one row is 48 pt, and a corner is half the shorter of the capsule and the 24 pt corner.
 assert.equal(COMPOSER_ONE_ROW_HEIGHT, 48);
 assert.equal(COMPOSER_CONTROL_ROW_HEIGHT, 44);

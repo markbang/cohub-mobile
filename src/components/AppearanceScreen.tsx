@@ -5,7 +5,9 @@ import { Pressable, ScrollView, Text, View, useWindowDimensions } from "react-na
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ACCENTS, ACCENT_IDS, type AccentId } from "@/src/design/accents";
 import {
+  FONT_SCALE_VALUES,
   getAppThemeColors,
+  scaleTextMetric,
   setAccentPreference,
   setFontScalePreference,
   setPureBlackPreference,
@@ -18,12 +20,14 @@ import {
   useFontScalePreference,
   usePureBlackPreference,
   useThemePreference,
-  typography,
 } from "@/src/theme";
 import { useTranslation, type TranslationKey } from "@/src/i18n";
 import { AppSwitch, AppIcon, PrimaryButton, Segmented, SettingsGroup, TopBar, Screen, SectionHeader } from "@/src/ui";
 import { SettingsRow } from "@/src/components/SettingsRow";
 import { AdaptiveSheet } from "@/src/components/AdaptiveSheet";
+import { TextSizePreview } from "@/src/components/TextSizePreview";
+import { useToast } from "@/src/components/Toast";
+import { TEXT_RAMP } from "@/src/design/tokens";
 
 const THEME_OPTIONS: { value: ThemePreference; labelKey: TranslationKey; icon: "monitor" | "sun" | "moon" }[] = [
   { value: "system", labelKey: "appearance.theme.system", icon: "monitor" },
@@ -31,12 +35,11 @@ const THEME_OPTIONS: { value: ThemePreference; labelKey: TranslationKey; icon: "
   { value: "dark", labelKey: "appearance.theme.dark", icon: "moon" },
 ];
 
-const TEXT_SIZE_OPTIONS: { value: FontScalePreference; labelKey: TranslationKey }[] = [
-  { value: "small", labelKey: "appearance.textSize.small" },
-  { value: "default", labelKey: "appearance.textSize.default" },
-  { value: "large", labelKey: "appearance.textSize.large" },
-  { value: "xlarge", labelKey: "appearance.textSize.xlarge" },
-];
+const TEXT_SIZE_OPTIONS = Object.keys(FONT_SCALE_VALUES) as FontScalePreference[];
+const PREVIEW_SIZES = TEXT_SIZE_OPTIONS.map((value) => ({
+  fontSize: scaleTextMetric(TEXT_RAMP.chat.size, FONT_SCALE_VALUES[value], "size"),
+  lineHeight: scaleTextMetric(TEXT_RAMP.chat.lineHeight, FONT_SCALE_VALUES[value], "lineHeight"),
+}));
 
 const ACCENT_LABELS: Record<AccentId, TranslationKey> = {
   ember: "appearance.accent.ember",
@@ -75,8 +78,6 @@ export function AppearanceContent() {
   const { t } = useTranslation();
   const preference = useThemePreference();
   const pureBlack = usePureBlackPreference();
-  const fontScalePreference = useFontScalePreference();
-  const [textSizeOpen, setTextSizeOpen] = useState(false);
   const accent = useAccentPreference();
   const { width } = useWindowDimensions();
   const previewWidth = Math.max(108, Math.min(124, (width - 48) / 3.05));
@@ -142,50 +143,7 @@ export function AppearanceContent() {
         </SettingsGroup>
       </View>
 
-      <SectionHeader title={t("appearance.section.textSize")} />
-      <SettingsGroup>
-        <SettingsRow
-          icon="type"
-          title={t("appearance.section.textSize")}
-          detail={t(TEXT_SIZE_OPTIONS.find((option) => option.value === fontScalePreference)?.labelKey ?? "appearance.textSize.default")}
-          last
-          onPress={() => setTextSizeOpen(true)}
-        />
-      </SettingsGroup>
-      <AdaptiveSheet
-        visible={textSizeOpen}
-        title={t("appearance.textSize.sheetTitle")}
-        onClose={() => setTextSizeOpen(false)}
-        detent="fit"
-        scrollable={false}
-        footer={<PrimaryButton label={t("common.done")} onPress={() => setTextSizeOpen(false)} />}
-      >
-        <Text className="mb-1 text-center text-subhead text-fg-muted">{t("appearance.textSize.previewTitle")}</Text>
-        <Text className="mb-5 text-center text-caption text-fg-faint">{t("appearance.textSize.previewSubtitle")}</Text>
-        <Text className="mb-4 text-chat leading-relaxed text-fg">{t("appearance.textSize.previewBody")}</Text>
-        <View className="mb-2 flex-row items-center justify-between">
-          <Text className="text-subhead text-fg-muted">{t("appearance.textSize.bodySize")}</Text>
-          <Text className="text-subhead font-semibold tabular-nums text-fg">{Math.round(typography.chatBody.fontSize)} px</Text>
-        </View>
-        <View className="flex-row items-center gap-3 pb-2">
-          <Text accessibilityElementsHidden className="text-body text-fg">A</Text>
-          <View className="flex-1">
-            <Slider
-              accessibilityLabel={t("appearance.section.textSize")}
-              minimumValue={0}
-              maximumValue={TEXT_SIZE_OPTIONS.length - 1}
-              step={1}
-              value={TEXT_SIZE_OPTIONS.findIndex((option) => option.value === fontScalePreference)}
-              onValueChange={(value) => {
-                const option = TEXT_SIZE_OPTIONS[Math.max(0, Math.min(TEXT_SIZE_OPTIONS.length - 1, Math.round(value)))];
-                if (option) void setFontScalePreference(option.value);
-              }}
-              testID="appearance-text-size-slider"
-            />
-          </View>
-          <Text accessibilityElementsHidden className="text-title text-fg">A</Text>
-        </View>
-      </AdaptiveSheet>
+      <TextSizeSetting />
 
       <SectionHeader title={t("appearance.section.palette")} />
       <SettingsGroup>
@@ -199,6 +157,46 @@ export function AppearanceContent() {
       </SettingsGroup>
     </View>
   );
+}
+
+function TextSizeSetting() {
+  const { t } = useTranslation();
+  const { colors } = useAppTheme();
+  const showToast = useToast();
+  const current = useFontScalePreference();
+  const [draft, setDraft] = useState<number | null>(null);
+  const close = () => {
+    if (draft === null) return;
+    const next = TEXT_SIZE_OPTIONS[draft];
+    setDraft(null);
+    if (next !== current) void setFontScalePreference(next).catch(() => showToast({ title: t("appearance.textSize.saveFailed"), tone: "danger" }));
+  };
+  return <>
+    <SettingsGroup>
+      <SettingsRow icon="type" title={t("appearance.section.textSize")} detail={t(`appearance.textSize.${current}`)} last
+        onPress={() => setDraft(TEXT_SIZE_OPTIONS.indexOf(current))} />
+    </SettingsGroup>
+    <AdaptiveSheet visible={draft !== null} title={t("appearance.section.textSize")} subtitle={t("appearance.textSize.previewTitle")} detent="fit" scrollable={false} onClose={close}>
+      {draft !== null ? <View className="gap-3">
+        <TextSizePreview sizes={PREVIEW_SIZES} index={draft} />
+        <View className="min-h-11 flex-row items-center gap-3">
+          <Text aria-hidden className="text-caption text-fg">A</Text>
+          <Slider
+            style={{ flex: 1 }}
+            accessibilityLabel={t("appearance.section.textSize")}
+            minimumTrackTintColor={colors.text}
+            maximumValue={TEXT_SIZE_OPTIONS.length - 1}
+            step={1}
+            value={draft}
+            onValueChange={(value) => setDraft((open) => open === null ? null : Math.round(value))}
+            testID="appearance-text-size-slider"
+          />
+          <Text aria-hidden className="text-title text-fg">A</Text>
+        </View>
+        <PrimaryButton label={t("common.done")} onPress={close} />
+      </View> : null}
+    </AdaptiveSheet>
+  </>;
 }
 
 function preferenceLabel(preference: ThemePreference, t: (key: TranslationKey) => string) {
