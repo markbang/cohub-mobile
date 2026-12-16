@@ -1,5 +1,22 @@
 # Changelog
 
+## [2.3.20](https://github.com/markbang/cohub-mobile/compare/v2.3.19...v2.3.20) (2026-12-16)
+
+
+### Features
+
+* adopt @neta-art/cohub 13.37.0 and recent Cohub updates ([0c82a79](https://github.com/markbang/cohub-mobile/commit/0c82a79ac16cfd43ccdbf4bbc34f200ceafd9a6a))
+* **chat:** add pins, media generation, connection mentions and continuous dictation ([8255857](https://github.com/markbang/cohub-mobile/commit/825585764364c2c79ff8242feb0b203d27e5fd9a))
+* preview Local Space images and adopt Cohub SDK 13.45 ([275eb9f](https://github.com/markbang/cohub-mobile/commit/275eb9fe61637567e96cb8ef8ae715b363209b40))
+* **settings:** add text size preview sheet ([f3ff32a](https://github.com/markbang/cohub-mobile/commit/f3ff32ad7ee479c994b421577ff8d437302b7f73))
+
+
+### Fixes
+
+* **settings:** animate text size reflow preview ([0fd487e](https://github.com/markbang/cohub-mobile/commit/0fd487ed1045c1aa91d6015cb4221634d16a0c4f))
+* **ui:** keep selected filter chip labels on one line ([3e072b1](https://github.com/markbang/cohub-mobile/commit/3e072b1634418083925c7d576525106229f1f328))
+* **web:** declare worklet-captured sheet panels before sheetMorphFrame ([#305](https://github.com/markbang/cohub-mobile/issues/305)) ([f4df2f1](https://github.com/markbang/cohub-mobile/commit/f4df2f1eccb07eec8783caee547e02580960bd6e))
+
 ## [2.3.19](https://github.com/markbang/cohub-mobile/compare/v2.3.18...v2.3.19) (2026-12-02)
 
 
