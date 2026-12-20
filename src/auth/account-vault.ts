@@ -77,9 +77,16 @@ export async function clearActiveTokens(appId: string): Promise<void> {
   await Promise.all(ALL_LOGTO_KEYS.map((key) => removeEncryptedKey(`${prefix}.${key}`)));
 }
 
-/** Permanently removes an account's vaulted token snapshot from this device. */
+/** Copies encrypted tokens between two storage slots without decrypting or touching active Logto keys. */
+export async function copySlotTokens(sourceSlot: string, targetSlot: string): Promise<void> {
+  await Promise.all(
+    PERSISTED_TOKEN_KEYS.map((key) => copyEncryptedKey(`${sourceSlot}.${key}`, `${targetSlot}.${key}`)),
+  );
+}
+
+/** Permanently removes an account's vaulted or staging token snapshot from this device. */
 export async function deleteVaultSlot(vaultSlot: string): Promise<void> {
-  await Promise.all(PERSISTED_TOKEN_KEYS.map((key) => removeEncryptedKey(`${vaultSlot}.${key}`)));
+  await Promise.all(ALL_LOGTO_KEYS.map((key) => removeEncryptedKey(`${vaultSlot}.${key}`)));
 }
 
 /** Returns whether an account's vault slot still holds an encrypted ID token. */

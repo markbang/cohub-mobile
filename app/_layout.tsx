@@ -1,6 +1,6 @@
 import "../global.css";
 import { translate } from "@/src/i18n/core";
-import { LogtoClient, LogtoProvider, Prompt, useLogto } from "@logto/rn";
+import { LogtoProvider, Prompt, useLogto } from "@logto/rn";
 import type { UnauthorizedContext } from "@neta-art/cohub";
 import { useFonts } from "expo-font";
 import { DarkTheme, DefaultTheme, ThemeProvider } from "expo-router";
@@ -28,7 +28,7 @@ import {
   type AccountRegistry,
 } from "@/src/auth/accounts";
 import {
-  clearActiveTokens,
+  copySlotTokens,
   deleteVaultSlot,
   hasVaultTokens,
   loadAccountRegistry,
@@ -36,6 +36,7 @@ import {
   saveAccountRegistry,
   snapshotActiveTokens,
 } from "@/src/auth/account-vault";
+import { StagingLogtoClient } from "@/src/auth/staging-client";
 import { userFromClaims } from "@/src/auth/current-user";
 import { offlineAccessToken, offlineSnapshot, OFFLINE_SNAPSHOT_USER_UUID } from "@/src/auth/e2e-session";
 import type { ProfileClaims } from "@/src/auth/profile-session.types";
@@ -121,6 +122,7 @@ function TracedRoot({ children }: { children: React.ReactNode }) {
 function AuthEnvironmentRoot() {
   const [environment, setEnvironment] = useState<CohubEnvironment | null>(null);
   const [registry, setRegistry] = useState<AccountRegistry>(EMPTY_ACCOUNT_REGISTRY);
+  const registryRef = useRef<AccountRegistry>(EMPTY_ACCOUNT_REGISTRY);
   const [sessionRevision, setSessionRevision] = useState(0);
 
   useEffect(() => {
@@ -137,6 +139,7 @@ function AuthEnvironmentRoot() {
         fromPreference: preference !== null,
         savedAccounts: loadedRegistry.accounts.length,
       });
+      registryRef.current = loadedRegistry;
       setActiveEnvironment(selected);
       setRegistry(loadedRegistry);
       setEnvironment(selected);
@@ -153,9 +156,12 @@ function AuthEnvironmentRoot() {
     void saveEnvironmentPreference(next).catch(() => undefined);
   }, []);
 
-  const commitRegistry = useCallback(async (next: AccountRegistry) => {
+  const updateRegistry = useCallback(async (updater: (current: AccountRegistry) => AccountRegistry) => {
+    const next = updater(registryRef.current);
+    registryRef.current = next;
     setRegistry(next);
     await saveAccountRegistry(next);
+    return next;
   }, []);
 
   const activateSession = useCallback((next: CohubEnvironment) => {
@@ -177,7 +183,8 @@ function AuthEnvironmentRoot() {
       <NativeRoot
         environment={environment}
         registry={registry}
-        onCommitRegistry={commitRegistry}
+        registryRef={registryRef}
+        onUpdateRegistry={updateRegistry}
         onSelectEnvironment={selectEnvironment}
         onActivateSession={activateSession}
       />
@@ -188,13 +195,15 @@ function AuthEnvironmentRoot() {
 function NativeRoot({
   environment,
   registry,
-  onCommitRegistry,
+  registryRef,
+  onUpdateRegistry,
   onSelectEnvironment,
   onActivateSession,
 }: {
   environment: CohubEnvironment;
   registry: AccountRegistry;
-  onCommitRegistry: (next: AccountRegistry) => Promise<void>;
+  registryRef: React.RefObject<AccountRegistry>;
+  onUpdateRegistry: (updater: (current: AccountRegistry) => AccountRegistry) => Promise<AccountRegistry>;
   onSelectEnvironment: (environment: CohubEnvironment) => void;
   onActivateSession: (environment: CohubEnvironment) => void;
 }) {
@@ -212,7 +221,6 @@ function NativeRoot({
   const accountBusyRef = useRef(false);
   const signOutRef = useRef(signOut);
   const environmentRef = useRef(environment);
-  const registryRef = useRef(registry);
   const identityUuidRef = useRef(identity.uuid);
   // A failure belongs to the environment it happened in, so switching drops it without an effect.
   const authError = authFailure?.environment === environment ? authFailure.message : null;
@@ -220,9 +228,8 @@ function NativeRoot({
   useEffect(() => {
     signOutRef.current = signOut;
     environmentRef.current = environment;
-    registryRef.current = registry;
     identityUuidRef.current = identity.uuid;
-  }, [environment, identity.uuid, registry, signOut]);
+  }, [environment, identity.uuid, signOut]);
 
   // A new auth session invalidates 401s raised against the previous one. Clear the one-shot
   // guard only on a fresh sign-in, so signing out does not re-trigger behind the login screen.
@@ -232,7 +239,9 @@ function NativeRoot({
   }, [environment, identity.uuid, isAuthenticated]);
 
   const rejectSession = useCallback((message: string) => {
-    if (sessionRejectionHandledRef.current) return;
+    // Never let a background request reject/wipe the active account while an account switch,
+    // add-account flow, or intentional sign-out is in progress.
+    if (accountBusyRef.current || sessionRejectionHandledRef.current) return;
     sessionRejectionHandledRef.current = true;
     setAuthFailure({ environment: environmentRef.current, message });
     void (async () => {
@@ -243,16 +252,18 @@ function NativeRoot({
         const rejected = registryRef.current.accounts.find((account) => account.id === rejectedId);
         if (rejected) {
           await deleteVaultSlot(vaultSlotFor(rejected.environment, rejected.userUuid)).catch(() => undefined);
-          const nextAccounts = registryRef.current.accounts.filter((account) => account.id !== rejected.id);
           // Leave activeAccountId null so AuthScreen stays visible with the rejection message and saved accounts.
-          await onCommitRegistry({ activeAccountId: null, accounts: nextAccounts }).catch(() => undefined);
+          await onUpdateRegistry((current) => ({
+            activeAccountId: null,
+            accounts: current.accounts.filter((account) => account.id !== rejected.id),
+          })).catch(() => undefined);
         }
       }
       await signOutRef.current();
     })().catch((error) => {
       console.warn("[mobile-auth] sign out after a rejected session failed", error);
     });
-  }, [onCommitRegistry]);
+  }, [onUpdateRegistry, registryRef]);
 
   const getAuthSessionVersion = useCallback(() => authSessionVersionRef.current, []);
 
@@ -289,12 +300,11 @@ function NativeRoot({
         || existing.email !== profile.email
         || existing.avatar !== profile.avatar;
       if (needsCommit) {
-        const nextRegistry = upsertAccount(
-          currentRegistry,
+        await onUpdateRegistry((current) => upsertAccount(
+          current,
           { environment, userUuid, name: profile.name, email: profile.email, avatar: profile.avatar },
           { activate: true },
-        );
-        await onCommitRegistry(nextRegistry).catch(() => undefined);
+        )).catch(() => undefined);
       }
       if (active) {
         setAuthFailure(null);
@@ -307,7 +317,7 @@ function NativeRoot({
       }
     });
     return () => { active = false; };
-  }, [client, environment, identityAttempt, isAuthenticated, onCommitRegistry]);
+  }, [client, environment, identityAttempt, isAuthenticated, onUpdateRegistry, registryRef]);
 
   const getAccessToken = useCallback(async (options?: { forceRefresh?: boolean }) => {
     if (options?.forceRefresh) {
@@ -324,7 +334,7 @@ function NativeRoot({
       // Never report a dead refresh token as a generic request timeout. A slow auth endpoint
       // may recover on its own, but a rejected token needs the user to sign in again.
       console.warn("[mobile-auth] could not read an access token", error);
-      if (!timedOut) rejectSession(translate("data.signInUnavailable"));
+      if (!timedOut && !accountBusyRef.current) rejectSession(translate("data.signInUnavailable"));
       return null;
     }
   }, [client, rejectSession]);
@@ -359,11 +369,11 @@ function NativeRoot({
     try {
       const targetSlot = vaultSlotFor(target.environment, target.userUuid);
       if (!(await hasVaultTokens(targetSlot))) {
-        const { registry: pruned } = removeAccount(registryRef.current, target.id);
-        await onCommitRegistry(pruned);
+        await onUpdateRegistry((current) => removeAccount(current, target.id).registry);
         throw new Error(translate("accounts.sessionExpired"));
       }
-      const currentActive = getActiveAccount(currentRegistry);
+      authSessionVersionRef.current += 1;
+      const currentActive = getActiveAccount(registryRef.current);
       if (currentActive && isAuthenticated) {
         await snapshotActiveTokens(
           resolveConfig(currentActive.environment).logtoAppId,
@@ -371,7 +381,7 @@ function NativeRoot({
         );
       }
       await restoreTokensToActive(targetSlot, resolveConfig(target.environment).logtoAppId);
-      await onCommitRegistry(switchActiveAccount(registryRef.current, target.id));
+      await onUpdateRegistry((current) => switchActiveAccount(current, target.id));
       signOutDeviceRuntime();
       clearLauncherShortcuts();
       setAuthFailure(null);
@@ -380,45 +390,53 @@ function NativeRoot({
       accountBusyRef.current = false;
       setAccountBusy(false);
     }
-  }, [isAuthenticated, onActivateSession, onCommitRegistry]);
+  }, [isAuthenticated, onActivateSession, onUpdateRegistry, registryRef]);
 
   const addAccount = useCallback(async (targetEnvironment: CohubEnvironment): Promise<{ cancelled?: boolean }> => {
     if (accountBusyRef.current) return { cancelled: true };
     accountBusyRef.current = true;
     setAccountBusy(true);
-    const currentActive = getActiveAccount(registryRef.current);
     const targetResolved = resolveConfig(targetEnvironment);
-    const tempClient = new LogtoClient(logtoConfig(targetEnvironment));
+    const stagingSlot = `cohub.staging.${Date.now().toString(36)}`;
+    // Sign into an isolated staging slot so the active account's `logto.<appId>.*` tokens
+    // stay intact while the browser is open and background requests cannot trigger rejectSession.
+    const stagingClient = new StagingLogtoClient(logtoConfig(targetEnvironment), stagingSlot);
     try {
-      if (currentActive && isAuthenticated) {
-        await snapshotActiveTokens(
-          resolveConfig(currentActive.environment).logtoAppId,
-          vaultSlotFor(currentActive.environment, currentActive.userUuid),
-        );
-      }
-      await clearActiveTokens(targetResolved.logtoAppId);
       recordDebugEvent("auth.add_account", { phase: "start", environment: targetEnvironment });
-      await tempClient.signIn({
+      await stagingClient.signIn({
         redirectUri: targetResolved.redirectUri,
         prompt: [Prompt.Login, Prompt.Consent],
       });
+      // Ensure the staging client fetches a fresh access token using the newly signed-in refresh token.
+      await stagingClient.clearAccessToken();
       const accessClaims = await withTimeout(
-        tempClient.getAccessTokenClaims(targetResolved.apiResource),
+        stagingClient.getAccessTokenClaims(targetResolved.apiResource),
         "Reading account identity",
       );
       const userUuid = typeof accessClaims.talesofai_uuid === "string" && accessClaims.talesofai_uuid.trim()
         ? accessClaims.talesofai_uuid.trim()
         : null;
       if (!userUuid) throw new Error(translate("data.identityMissing"));
-      const idClaims = await tempClient.getIdTokenClaims().catch(() => ({} as ProfileClaims));
+      const idClaims = await stagingClient.getIdTokenClaims().catch(() => ({} as ProfileClaims));
       const profile = userFromClaims(idClaims as ProfileClaims);
-      await snapshotActiveTokens(targetResolved.logtoAppId, vaultSlotFor(targetEnvironment, userUuid));
-      const nextRegistry = upsertAccount(
-        registryRef.current,
+      const newVaultSlot = vaultSlotFor(targetEnvironment, userUuid);
+      await copySlotTokens(stagingSlot, newVaultSlot);
+
+      // Now atomically snapshot the outgoing account and promote the new account into the active slot.
+      authSessionVersionRef.current += 1;
+      const currentActive = getActiveAccount(registryRef.current);
+      if (currentActive && isAuthenticated) {
+        await snapshotActiveTokens(
+          resolveConfig(currentActive.environment).logtoAppId,
+          vaultSlotFor(currentActive.environment, currentActive.userUuid),
+        );
+      }
+      await restoreTokensToActive(newVaultSlot, targetResolved.logtoAppId);
+      await onUpdateRegistry((current) => upsertAccount(
+        current,
         { environment: targetEnvironment, userUuid, name: profile.name, email: profile.email, avatar: profile.avatar },
         { activate: true },
-      );
-      await onCommitRegistry(nextRegistry);
+      ));
       signOutDeviceRuntime();
       clearLauncherShortcuts();
       setAuthFailure(null);
@@ -426,13 +444,7 @@ function NativeRoot({
       onActivateSession(targetEnvironment);
       return {};
     } catch (error) {
-      if (currentActive && isAuthenticated && currentActive.environment === targetEnvironment) {
-        await restoreTokensToActive(
-          vaultSlotFor(currentActive.environment, currentActive.userUuid),
-          targetResolved.logtoAppId,
-        ).catch(() => undefined);
-      }
-      const sessionType = tempClient.authSessionResult?.type;
+      const sessionType = stagingClient.authSessionResult?.type;
       if (sessionType === "cancel" || sessionType === "dismiss") {
         recordDebugEvent("auth.add_account", { phase: "cancelled", environment: targetEnvironment });
         return { cancelled: true };
@@ -444,16 +456,18 @@ function NativeRoot({
       });
       throw error;
     } finally {
+      await deleteVaultSlot(stagingSlot).catch(() => undefined);
       accountBusyRef.current = false;
       setAccountBusy(false);
     }
-  }, [isAuthenticated, onActivateSession, onCommitRegistry]);
+  }, [isAuthenticated, onActivateSession, onUpdateRegistry, registryRef]);
 
   const signOutCurrentAccount = useCallback(async (options?: { clearCache?: () => Promise<void> }) => {
     if (accountBusyRef.current) return;
     accountBusyRef.current = true;
     setAccountBusy(true);
     try {
+      authSessionVersionRef.current += 1;
       if (options?.clearCache) {
         await options.clearCache();
       }
@@ -465,8 +479,12 @@ function NativeRoot({
         const current = registryRef.current.accounts.find((account) => account.id === currentId);
         if (current) {
           await deleteVaultSlot(vaultSlotFor(current.environment, current.userUuid)).catch(() => undefined);
-          const { registry: nextRegistry, nextActive } = removeAccount(registryRef.current, current.id);
-          await onCommitRegistry(nextRegistry);
+          let nextActive = null as ReturnType<typeof removeAccount>["nextActive"];
+          await onUpdateRegistry((reg) => {
+            const result = removeAccount(reg, current.id);
+            nextActive = result.nextActive;
+            return result.registry;
+          });
           signOutDeviceRuntime();
           clearLauncherShortcuts();
           if (nextActive && (await hasVaultTokens(vaultSlotFor(nextActive.environment, nextActive.userUuid)))) {
@@ -482,7 +500,7 @@ function NativeRoot({
       accountBusyRef.current = false;
       setAccountBusy(false);
     }
-  }, [onActivateSession, onCommitRegistry, signOut]);
+  }, [onActivateSession, onUpdateRegistry, registryRef, signOut]);
 
   const removeSavedAccount = useCallback(async (accountId: string, options?: { clearCache?: () => Promise<void> }) => {
     const currentRegistry = registryRef.current;
@@ -498,13 +516,12 @@ function NativeRoot({
     try {
       await clearUserCache(accountUserKey(target.environment, target.userUuid)).catch(() => undefined);
       await deleteVaultSlot(vaultSlotFor(target.environment, target.userUuid)).catch(() => undefined);
-      const { registry: nextRegistry } = removeAccount(registryRef.current, target.id);
-      await onCommitRegistry(nextRegistry);
+      await onUpdateRegistry((current) => removeAccount(current, target.id).registry);
     } finally {
       accountBusyRef.current = false;
       setAccountBusy(false);
     }
-  }, [isAuthenticated, onCommitRegistry, signOutCurrentAccount]);
+  }, [isAuthenticated, onUpdateRegistry, registryRef, signOutCurrentAccount]);
 
   const sortedAccounts = useMemo(
     () => sortAccounts(registry.accounts, registry.activeAccountId),
