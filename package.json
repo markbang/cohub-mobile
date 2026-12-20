@@ -76,7 +76,6 @@
     "eslint-plugin-expo": "1.2.1",
     "eslint-plugin-react-hooks": "7.1.1",
     "expo-doctor": "1.21.5",
-    "oxlint": "1.94.0",
     "typescript": "~6.0.3",
     "yaml": "^2.9.1"
   },
@@ -84,7 +83,7 @@
     "start": "expo start",
     "android": "expo run:android",
     "ios": "expo run:ios",
-    "lint": "oxlint --deny-warnings --report-unused-disable-directives",
+    "lint": "bun lint --max-warnings=0 --report-unused-disable-directives",
     "typecheck": "bun check --noUnusedLocals --noUnusedParameters",
     "test:workflow": "bun scripts/check-chat-workflow.mjs && bun scripts/check-ota-publish.mjs && bun scripts/check-ui-fixtures.mjs && bun scripts/check-ui-snapshots.mjs",
     "check:design-tokens": "bun scripts/design-tokens.mjs --check",
@@ -111,7 +110,7 @@
     "native:ios:release": "node scripts/build-ios-release.mjs"
   },
   "private": true,
-  "packageManager": "bun@1.4.3",
+  "packageManager": "bun@1.5.0",
   "expo": {
     "install": {
       "exclude": [

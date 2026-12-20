@@ -1,7 +1,6 @@
 {
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
   "plugins": ["react", "typescript", "import"],
-  // React's own plugin runs the React Compiler rules: oxlint's port reports code the compiler accepts.
+  // Use React's own plugin for the React Compiler rules.
   "jsPlugins": ["eslint-plugin-expo", { "name": "react-hooks-js", "specifier": "eslint-plugin-react-hooks" }],
   "categories": {
     "correctness": "off"
