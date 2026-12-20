@@ -14,7 +14,7 @@ function fallbackUser(): CurrentUser {
   return { name: translate("settings.profile.fallbackName"), email: null, avatar: null };
 }
 
-function userFromClaims(claims: ProfileClaims): CurrentUser {
+export function userFromClaims(claims: ProfileClaims): CurrentUser {
   const name = typeof claims.name === "string" && claims.name.trim()
     ? claims.name.trim()
     : typeof claims.username === "string" && claims.username.trim()

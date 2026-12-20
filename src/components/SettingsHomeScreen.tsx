@@ -3,7 +3,8 @@ import { haptics } from "@/src/platform/haptics";
 import { useCallback, useState } from "react";
 import { Alert, Pressable, ScrollView, Text, View } from "react-native";
 import { useCurrentUser } from "@/src/auth/current-user";
-import { useProfileSession } from "@/src/auth/profile-session";
+import { useAccountManager } from "@/src/auth/account-context";
+import { AccountSwitcherSheet, DevBadge } from "@/src/components/AccountSwitcherSheet";
 import { useFloatingTabBarInset } from "@/src/components/FloatingTabBar";
 import { ConfirmSheet } from "@/src/components/SystemDialogs";
 import { saveBrowserPreference, useBrowserPreference, type BrowserPreference } from "@/src/data/browser-preference";
@@ -40,14 +41,16 @@ export function SettingsHomeScreen() {
   const appearance = useThemePreference();
   const browser = useBrowserPreference();
   const router = useRouter();
-  const { signOut } = useProfileSession();
+  const { accounts, environment, signOutCurrentAccount } = useAccountManager();
   const { name, email, avatar } = useCurrentUser();
   const { client, userUuid, clearCache, refreshHome } = useAppActions();
   const botMode = useBotMode(userUuid);
   const [botModeBusy, setBotModeBusy] = useState(false);
+  const [accountsOpen, setAccountsOpen] = useState(false);
   const [signOutOpen, setSignOutOpen] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const hasOtherAccounts = accounts.length > 1;
   const version = getInstalledAppVersion();
   // Preview channels are opted into from the debug menu; keep that visible outside it.
   const updateChannel = currentUpdateChannel();
@@ -62,12 +65,15 @@ export function SettingsHomeScreen() {
     setSigningOut(true);
     setError(null);
     try {
-      try {
-        await clearCache();
-      } catch {
-        setError(t("profile.clearCache.partialError"));
-      }
-      await signOut();
+      await signOutCurrentAccount({
+        clearCache: async () => {
+          try {
+            await clearCache();
+          } catch {
+            setError(t("profile.clearCache.partialError"));
+          }
+        },
+      });
       setSignOutOpen(false);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : t("profile.signOut.error"));
@@ -126,12 +132,24 @@ export function SettingsHomeScreen() {
         >
           <Avatar name={name} uri={avatar} size={48} />
           <View className="min-w-0 flex-1 gap-0.5">
-            <Text numberOfLines={1} className="text-headline font-semibold text-fg">{name}</Text>
+            <View className="flex-row items-center gap-1.5">
+              <Text numberOfLines={1} className="shrink text-headline font-semibold text-fg">{name}</Text>
+              {environment === "dev" ? <DevBadge /> : null}
+            </View>
             {email ? <Text numberOfLines={1} className="text-subhead text-fg-muted">{email}</Text> : null}
           </View>
           <AppIcon name="chevron-right" size={16} tone="faint" />
         </Pressable>
       </View>
+      {botOnly ? null : <SettingsGroup>
+        <SettingsRow
+          icon="user"
+          title={t("accounts.switch")}
+          detail={accounts.length > 1 ? String(accounts.length) : undefined}
+          last
+          onPress={() => setAccountsOpen(true)}
+        />
+      </SettingsGroup>}
       <View testID="settings-list">
         {settingsMenu.map((group) => <SettingsGroup key={group.labelKey} label={t(group.labelKey)}>
           {group.items.map((item, index) => {
@@ -204,11 +222,15 @@ export function SettingsHomeScreen() {
       </Pressable>
     </ScrollView>
     </EdgeBlurTarget>
+    <AccountSwitcherSheet
+      visible={accountsOpen}
+      onClose={() => setAccountsOpen(false)}
+    />
     <ConfirmSheet
       visible={signOutOpen}
       title={t("profile.signOut.title")}
-      subtitle={t("profile.signOut.subtitle")}
-      message={t("profile.signOut.body")}
+      subtitle={hasOtherAccounts ? t("accounts.signOut.subtitle") : t("profile.signOut.subtitle")}
+      message={hasOtherAccounts ? t("accounts.signOut.body") : t("profile.signOut.body")}
       confirmLabel={t("common.signOut")}
       confirmIcon="arrow-right"
       busy={signingOut}

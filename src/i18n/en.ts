@@ -161,6 +161,22 @@ export const en = {
   "auth.environment.prod": "Production",
   "auth.environment.dev": "Development",
 
+  // Multi-account management
+  "accounts.title": "Accounts",
+  "accounts.switch": "Switch account",
+  "accounts.saved": "Saved accounts",
+  "accounts.add": "Add account",
+  "accounts.hint": "Switch between accounts without signing out",
+  "accounts.switchError": "Unable to switch accounts.",
+  "accounts.addError": "Unable to add account.",
+  "accounts.removeError": "Unable to remove account.",
+  "accounts.sessionExpired": "This account's session expired. Sign in again.",
+  "accounts.remove.title": "Remove account?",
+  "accounts.remove.body": "Remove {name} and its local cache from this device?",
+  "accounts.remove.action": "Remove {name}",
+  "accounts.signOut.subtitle": "You'll switch to your next saved account.",
+  "accounts.signOut.body": "This account's cached data on this device will be cleared. Your other saved accounts will stay signed in.",
+
   // Chats tab
   "chats.source.all": "All",
   "chats.source.human": "Human",

@@ -4,9 +4,12 @@ import { useCallback, useState } from "react";
 import { Pressable, Text, useWindowDimensions, View } from "react-native";
 import { useDebugUnlock } from "@/src/components/useDebugUnlock";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { AppIcon, Mascot, PrimaryButton, Segmented } from "@/src/ui";
+import type { StoredAccount } from "@/src/auth/accounts";
+import { DevBadge } from "@/src/components/AccountSwitcherSheet";
+import { AppIcon, Avatar, Mascot, PrimaryButton, Segmented } from "@/src/ui";
 import { ROUNDED_TITLE } from "@/src/ui/rounded";
 import type { CohubEnvironment } from "@/src/config";
+import { saveDevLoginUnlocked } from "@/src/data/environment-preference";
 import { BRAND } from "@/src/design/brand";
 import { useTranslation, type TranslationKey } from "@/src/i18n";
 
@@ -17,12 +20,14 @@ const ENVIRONMENT_OPTIONS: { value: CohubEnvironment; labelKey: TranslationKey }
 
 const INK = { color: BRAND.ink };
 
-export function AuthScreen({ onSignIn, loading, error, environment, onSelectEnvironment }: {
+export function AuthScreen({ onSignIn, loading, error, environment, onSelectEnvironment, savedAccounts = [], onSwitchAccount }: {
   onSignIn: () => Promise<void>;
   loading: boolean;
   error: string | null;
   environment: CohubEnvironment;
   onSelectEnvironment: (environment: CohubEnvironment) => void;
+  savedAccounts?: StoredAccount[];
+  onSwitchAccount?: (accountId: string) => void;
 }) {
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
@@ -30,7 +35,10 @@ export function AuthScreen({ onSignIn, loading, error, environment, onSelectEnvi
   // Development sign-in is for the team: five taps on the mascot reveal it, as the version row unlocks debug.
   // It stays visible while selected so nobody is stranded off production.
   const [environmentRevealed, setEnvironmentRevealed] = useState(false);
-  const revealEnvironment = useDebugUnlock(useCallback(() => setEnvironmentRevealed(true), []));
+  const revealEnvironment = useDebugUnlock(useCallback(() => {
+    setEnvironmentRevealed(true);
+    void saveDevLoginUnlocked(true).catch(() => undefined);
+  }, []));
   const showEnvironment = environmentRevealed || environment !== "prod";
   return (
     <View className="flex-1 bg-surface">
@@ -68,6 +76,32 @@ export function AuthScreen({ onSignIn, loading, error, environment, onSelectEnvi
               onChange={onSelectEnvironment}
               options={ENVIRONMENT_OPTIONS.map((option) => ({ value: option.value, label: t(option.labelKey) }))}
             />
+          </View> : null}
+          {savedAccounts.length > 0 && onSwitchAccount ? <View className="gap-2">
+            <Text className="text-micro font-semibold text-fg-faint">{t("accounts.saved")}</Text>
+            <View className="gap-1.5">
+              {savedAccounts.slice(0, 3).map((account) => (
+                <Pressable
+                  key={account.id}
+                  accessibilityRole="button"
+                  accessibilityLabel={account.name}
+                  disabled={loading}
+                  onPress={() => onSwitchAccount(account.id)}
+                  className="min-h-13 flex-row items-center gap-3 rounded-sm bg-surface-raised px-3 py-2 active:bg-surface-pressed disabled:opacity-55"
+                  style={{ borderCurve: "continuous" }}
+                >
+                  <Avatar name={account.name} uri={account.avatar} size={32} />
+                  <View className="min-w-0 flex-1">
+                    <View className="flex-row items-center gap-1.5">
+                      <Text numberOfLines={1} className="shrink text-body font-semibold text-fg">{account.name}</Text>
+                      {account.environment === "dev" ? <DevBadge /> : null}
+                    </View>
+                    {account.email ? <Text numberOfLines={1} className="text-caption text-fg-muted">{account.email}</Text> : null}
+                  </View>
+                  <AppIcon name="chevron-right" size={16} tone="faint" />
+                </Pressable>
+              ))}
+            </View>
           </View> : null}
           {error ? <View className="flex-row items-center gap-2 rounded-sm bg-danger-soft p-3" style={{ borderCurve: "continuous" }}><AppIcon name="alert" size={16} tone="danger" /><Text className="flex-1 text-caption text-danger">{error}</Text></View> : null}
           <View>

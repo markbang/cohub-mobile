@@ -78,6 +78,7 @@ import { buildSessionForkTree, mergeSessionForks, realtimeSessionFork } from "..
 import { SETUP_STATUS, sandboxSetupInfo, sandboxSetupLogPaths, sandboxSetupStatus } from "../src/data/sandbox-setup.ts";
 import { appendWalletActivity, formatUsd, walletProductBalanceUsd } from "../src/data/space-wallet.ts";
 import { nextCronRuns, parseCron, summarizeCron } from "../src/data/cron.ts";
+import { EMPTY_ACCOUNT_REGISTRY, accountIdFor, accountUserKey, getActiveAccount, hasDevAccount, parseAccountRegistry, removeAccount, serializeAccountRegistry, sortAccounts, switchActiveAccount, updateAccountProfile, upsertAccount, vaultSlotFor } from "../src/auth/accounts.ts";
 import { appDevicesRequest, appHostScript, appNavigationRequest, appRuntimeSignal, readAppHostMessage } from "../src/data/app-host.ts";
 import { dailyViews, promotionUrl, withCohubBar } from "../src/data/app-manage.ts";
 import { imageThumbnailUrl, modelFormat } from "../src/data/media.ts";
@@ -7108,6 +7109,55 @@ assert.equal(await relay.relayToBot(client, { spaceId: "bot", sessionId: "work",
   assert.equal(runCommandTermination({ taskType: "run_command", status: "completed", result: { exitCode: 0 } }), "exited");
   const change = spaceRealtimeChange({ type: "task.updated", spaceId: "space-1", payload: { task: { id: "task-1", status: "completed" } } });
   assert.ok(change.prefixes.includes("space:space-1:bg-commands:"));
+}
+
+// Multi-account registry keeps prod and dev accounts separate, orders active first, and promotes the next account on removal.
+{
+  assert.equal(accountIdFor("prod", "u-1"), "prod:u-1");
+  assert.equal(accountIdFor("dev", "u-1"), "dev:u-1");
+  assert.equal(accountUserKey("prod", "u-1"), "u-1");
+  assert.equal(accountUserKey("dev", "u-1"), "dev:u-1");
+  assert.match(vaultSlotFor("dev", "user/1:2"), /^[A-Za-z0-9._-]+$/);
+
+  let reg = upsertAccount(
+    EMPTY_ACCOUNT_REGISTRY,
+    { environment: "prod", userUuid: "u-1", name: "Alice", email: "alice@example.com", avatar: null },
+    { now: 100 },
+  );
+  assert.equal(hasDevAccount(reg), false);
+  reg = upsertAccount(
+    reg,
+    { environment: "dev", userUuid: "u-1", name: "Alice Dev", email: "alice+dev@example.com", avatar: null },
+    { now: 200 },
+  );
+  assert.equal(reg.accounts.length, 2, "same userUuid on prod and dev stays distinct");
+  assert.equal(hasDevAccount(reg), true);
+  assert.equal(getActiveAccount(reg)?.id, "dev:u-1");
+
+  reg = upsertAccount(
+    reg,
+    { environment: "prod", userUuid: "u-2", name: "Bob", email: null, avatar: null },
+    { now: 300 },
+  );
+  reg = switchActiveAccount(reg, "prod:u-1", 400);
+  assert.equal(getActiveAccount(reg)?.id, "prod:u-1");
+  assert.deepEqual(sortAccounts(reg.accounts, reg.activeAccountId).map((a) => a.id), ["prod:u-1", "prod:u-2", "dev:u-1"]);
+
+  reg = updateAccountProfile(reg, "prod:u-1", { name: "Alice Updated" });
+  assert.equal(getActiveAccount(reg)?.name, "Alice Updated");
+
+  const roundTripped = parseAccountRegistry(serializeAccountRegistry(reg));
+  assert.deepEqual(roundTripped, reg);
+  assert.deepEqual(parseAccountRegistry("not-json"), EMPTY_ACCOUNT_REGISTRY);
+
+  const afterActiveRemoved = removeAccount(reg, "prod:u-1");
+  assert.equal(afterActiveRemoved.removed?.id, "prod:u-1");
+  assert.equal(afterActiveRemoved.nextActive?.id, "prod:u-2", "removing active promotes most recently used account");
+  const afterNonActiveRemoved = removeAccount(afterActiveRemoved.registry, "dev:u-1");
+  assert.equal(afterNonActiveRemoved.nextActive?.id, "prod:u-2", "removing non-active keeps current active");
+  const afterLastRemoved = removeAccount(afterNonActiveRemoved.registry, "prod:u-2");
+  assert.equal(afterLastRemoved.nextActive, null);
+  assert.equal(afterLastRemoved.registry.accounts.length, 0);
 }
 
 console.log("Chat workflow checks passed");

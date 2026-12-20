@@ -1,6 +1,6 @@
 import "../global.css";
 import { translate } from "@/src/i18n/core";
-import { LogtoProvider, useLogto } from "@logto/rn";
+import { LogtoClient, LogtoProvider, Prompt, useLogto } from "@logto/rn";
 import type { UnauthorizedContext } from "@neta-art/cohub";
 import { useFonts } from "expo-font";
 import { DarkTheme, DefaultTheme, ThemeProvider } from "expo-router";
@@ -14,7 +14,31 @@ import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
 import "react-native-reanimated";
 import { AuthScreen } from "@/src/auth/AuthScreen";
+import { AccountContext, type AccountContextValue } from "@/src/auth/account-context";
+import {
+  EMPTY_ACCOUNT_REGISTRY,
+  accountIdFor,
+  accountUserKey,
+  getActiveAccount,
+  removeAccount,
+  sortAccounts,
+  switchActiveAccount,
+  upsertAccount,
+  vaultSlotFor,
+  type AccountRegistry,
+} from "@/src/auth/accounts";
+import {
+  clearActiveTokens,
+  deleteVaultSlot,
+  hasVaultTokens,
+  loadAccountRegistry,
+  restoreTokensToActive,
+  saveAccountRegistry,
+  snapshotActiveTokens,
+} from "@/src/auth/account-vault";
+import { userFromClaims } from "@/src/auth/current-user";
 import { offlineAccessToken, offlineSnapshot, OFFLINE_SNAPSHOT_USER_UUID } from "@/src/auth/e2e-session";
+import type { ProfileClaims } from "@/src/auth/profile-session.types";
 import { connectWebSession, getWebAccessToken, type WebViewer } from "@/src/auth/web-session";
 import { AppUpdateBanner } from "@/src/components/AppUpdateBanner";
 import { ToastProvider } from "@/src/components/Toast";
@@ -22,6 +46,7 @@ import { GlassMenuWarmup } from "@/src/ui/MorphMenuSurface";
 import { config, defaultEnvironment, resolveConfig, setActiveEnvironment, type CohubEnvironment } from "@/src/config";
 import { AppProvider } from "@/src/data/context";
 import { loadEnvironmentPreference, saveEnvironmentPreference } from "@/src/data/environment-preference";
+import { clearUserCache } from "@/src/data/local-db";
 import { LocaleProvider, useTranslation } from "@/src/i18n";
 import { useAppTheme } from "@/src/theme";
 import { LoadingState } from "@/src/ui/Loader";
@@ -92,21 +117,30 @@ function TracedRoot({ children }: { children: React.ReactNode }) {
   return <View style={{ flex: 1 }} {...globalTouchHandlers}>{children}</View>;
 }
 
-/** Resolves the sign-in environment before any request runs, then owns the Logto client for it. */
+/** Resolves the sign-in environment and saved account registry before any request runs, then owns the Logto client for it. */
 function AuthEnvironmentRoot() {
   const [environment, setEnvironment] = useState<CohubEnvironment | null>(null);
+  const [registry, setRegistry] = useState<AccountRegistry>(EMPTY_ACCOUNT_REGISTRY);
+  const [sessionRevision, setSessionRevision] = useState(0);
 
   useEffect(() => {
     let active = true;
-    void loadEnvironmentPreference()
-      .catch(() => null)
-      .then((preference) => {
-        if (!active) return;
-        const selected = preference ?? defaultEnvironment;
-        recordDebugEvent("auth.environment", { environment: selected, fromPreference: preference !== null });
-        setActiveEnvironment(selected);
-        setEnvironment(selected);
+    void Promise.all([
+      loadAccountRegistry().catch(() => EMPTY_ACCOUNT_REGISTRY),
+      loadEnvironmentPreference().catch(() => null),
+    ]).then(([loadedRegistry, preference]) => {
+      if (!active) return;
+      const activeAccount = getActiveAccount(loadedRegistry);
+      const selected = activeAccount?.environment ?? preference ?? defaultEnvironment;
+      recordDebugEvent("auth.environment", {
+        environment: selected,
+        fromPreference: preference !== null,
+        savedAccounts: loadedRegistry.accounts.length,
       });
+      setActiveEnvironment(selected);
+      setRegistry(loadedRegistry);
+      setEnvironment(selected);
+    });
     return () => {
       active = false;
     };
@@ -119,38 +153,76 @@ function AuthEnvironmentRoot() {
     void saveEnvironmentPreference(next).catch(() => undefined);
   }, []);
 
+  const commitRegistry = useCallback(async (next: AccountRegistry) => {
+    setRegistry(next);
+    await saveAccountRegistry(next);
+  }, []);
+
+  const activateSession = useCallback((next: CohubEnvironment) => {
+    recordDebugEvent("auth.account_switch", { environment: next });
+    setActiveEnvironment(next);
+    setEnvironment(next);
+    setSessionRevision((revision) => revision + 1);
+    void saveEnvironmentPreference(next).catch(() => undefined);
+  }, []);
+
   const clientConfig = useMemo(() => environment ? logtoConfig(environment) : null, [environment]);
   if (!environment || !clientConfig) return <LoadingScreen />;
 
-  // The provider swaps its Logto client when the config identity changes; remounting it
-  // here would rebuild the login screen and flash a loading state on every switch.
+  // Changing `sessionRevision` remounts LogtoProvider so a newly restored account gets a fresh
+  // LogtoClient; toggling environment on AuthScreen leaves `sessionRevision` untouched so the
+  // login screen does not flash a loading state.
   return (
-    <LogtoProvider config={clientConfig}>
-      <NativeRoot environment={environment} onSelectEnvironment={selectEnvironment} />
+    <LogtoProvider key={sessionRevision} config={clientConfig}>
+      <NativeRoot
+        environment={environment}
+        registry={registry}
+        onCommitRegistry={commitRegistry}
+        onSelectEnvironment={selectEnvironment}
+        onActivateSession={activateSession}
+      />
     </LogtoProvider>
   );
 }
 
-function NativeRoot({ environment, onSelectEnvironment }: { environment: CohubEnvironment; onSelectEnvironment: (environment: CohubEnvironment) => void }) {
+function NativeRoot({
+  environment,
+  registry,
+  onCommitRegistry,
+  onSelectEnvironment,
+  onActivateSession,
+}: {
+  environment: CohubEnvironment;
+  registry: AccountRegistry;
+  onCommitRegistry: (next: AccountRegistry) => Promise<void>;
+  onSelectEnvironment: (environment: CohubEnvironment) => void;
+  onActivateSession: (environment: CohubEnvironment) => void;
+}) {
   useDebugDiagnosticsLifecycle();
   useFrameProbe();
   const { client, isInitialized, isAuthenticated, signIn, signOut } = useLogto();
   const theme = useAppTheme();
   const [authLoading, setAuthLoading] = useState(false);
+  const [accountBusy, setAccountBusy] = useState(false);
   const [authFailure, setAuthFailure] = useState<{ environment: CohubEnvironment; message: string } | null>(null);
   const [identity, setIdentity] = useState<{ authenticated: boolean; uuid: string | null }>(() => ({ authenticated: isAuthenticated, uuid: null }));
   const [identityAttempt, setIdentityAttempt] = useState(0);
   const authSessionVersionRef = useRef(0);
   const sessionRejectionHandledRef = useRef(false);
+  const accountBusyRef = useRef(false);
   const signOutRef = useRef(signOut);
   const environmentRef = useRef(environment);
+  const registryRef = useRef(registry);
+  const identityUuidRef = useRef(identity.uuid);
   // A failure belongs to the environment it happened in, so switching drops it without an effect.
   const authError = authFailure?.environment === environment ? authFailure.message : null;
 
   useEffect(() => {
     signOutRef.current = signOut;
     environmentRef.current = environment;
-  }, [environment, signOut]);
+    registryRef.current = registry;
+    identityUuidRef.current = identity.uuid;
+  }, [environment, identity.uuid, registry, signOut]);
 
   // A new auth session invalidates 401s raised against the previous one. Clear the one-shot
   // guard only on a fresh sign-in, so signing out does not re-trigger behind the login screen.
@@ -163,10 +235,24 @@ function NativeRoot({ environment, onSelectEnvironment }: { environment: CohubEn
     if (sessionRejectionHandledRef.current) return;
     sessionRejectionHandledRef.current = true;
     setAuthFailure({ environment: environmentRef.current, message });
-    void Promise.resolve().then(() => signOutRef.current()).catch((error) => {
+    void (async () => {
+      const currentUuid = identityUuidRef.current;
+      const currentEnv = environmentRef.current;
+      const rejectedId = registryRef.current.activeAccountId ?? (currentUuid ? accountIdFor(currentEnv, currentUuid) : null);
+      if (rejectedId) {
+        const rejected = registryRef.current.accounts.find((account) => account.id === rejectedId);
+        if (rejected) {
+          await deleteVaultSlot(vaultSlotFor(rejected.environment, rejected.userUuid)).catch(() => undefined);
+          const nextAccounts = registryRef.current.accounts.filter((account) => account.id !== rejected.id);
+          // Leave activeAccountId null so AuthScreen stays visible with the rejection message and saved accounts.
+          await onCommitRegistry({ activeAccountId: null, accounts: nextAccounts }).catch(() => undefined);
+        }
+      }
+      await signOutRef.current();
+    })().catch((error) => {
       console.warn("[mobile-auth] sign out after a rejected session failed", error);
     });
-  }, []);
+  }, [onCommitRegistry]);
 
   const getAuthSessionVersion = useCallback(() => authSessionVersionRef.current, []);
 
@@ -185,11 +271,31 @@ function NativeRoot({ environment, onSelectEnvironment }: { environment: CohubEn
       });
       return () => { active = false; };
     }
-    void withTimeout(client.getAccessTokenClaims(config.apiResource), "Reading account identity").then((claims) => {
+    void withTimeout(client.getAccessTokenClaims(config.apiResource), "Reading account identity").then(async (claims) => {
       const userUuid = typeof claims.talesofai_uuid === "string" && claims.talesofai_uuid.trim()
         ? claims.talesofai_uuid.trim()
         : null;
       if (!userUuid) throw new Error(translate("data.identityMissing"));
+      const idClaims = await client.getIdTokenClaims().catch(() => ({} as ProfileClaims));
+      const profile = userFromClaims(idClaims as ProfileClaims);
+      const appId = resolveConfig(environment).logtoAppId;
+      await snapshotActiveTokens(appId, vaultSlotFor(environment, userUuid)).catch(() => undefined);
+      const currentRegistry = registryRef.current;
+      const targetId = accountIdFor(environment, userUuid);
+      const existing = currentRegistry.accounts.find((account) => account.id === targetId);
+      const needsCommit = !existing
+        || currentRegistry.activeAccountId !== targetId
+        || existing.name !== profile.name
+        || existing.email !== profile.email
+        || existing.avatar !== profile.avatar;
+      if (needsCommit) {
+        const nextRegistry = upsertAccount(
+          currentRegistry,
+          { environment, userUuid, name: profile.name, email: profile.email, avatar: profile.avatar },
+          { activate: true },
+        );
+        await onCommitRegistry(nextRegistry).catch(() => undefined);
+      }
       if (active) {
         setAuthFailure(null);
         setIdentity({ authenticated: true, uuid: userUuid });
@@ -201,7 +307,7 @@ function NativeRoot({ environment, onSelectEnvironment }: { environment: CohubEn
       }
     });
     return () => { active = false; };
-  }, [client, environment, identityAttempt, isAuthenticated]);
+  }, [client, environment, identityAttempt, isAuthenticated, onCommitRegistry]);
 
   const getAccessToken = useCallback(async (options?: { forceRefresh?: boolean }) => {
     if (options?.forceRefresh) {
@@ -240,6 +346,183 @@ function NativeRoot({ environment, onSelectEnvironment }: { environment: CohubEn
     }
   }, [environment, isAuthenticated, signIn, signOut]);
 
+  const switchAccount = useCallback(async (accountId: string) => {
+    if (accountBusyRef.current) return;
+    const currentRegistry = registryRef.current;
+    const target = currentRegistry.accounts.find((account) => account.id === accountId);
+    if (!target) return;
+    if (target.id === currentRegistry.activeAccountId && isAuthenticated && identityUuidRef.current === target.userUuid) {
+      return;
+    }
+    accountBusyRef.current = true;
+    setAccountBusy(true);
+    try {
+      const targetSlot = vaultSlotFor(target.environment, target.userUuid);
+      if (!(await hasVaultTokens(targetSlot))) {
+        const { registry: pruned } = removeAccount(registryRef.current, target.id);
+        await onCommitRegistry(pruned);
+        throw new Error(translate("accounts.sessionExpired"));
+      }
+      const currentActive = getActiveAccount(currentRegistry);
+      if (currentActive && isAuthenticated) {
+        await snapshotActiveTokens(
+          resolveConfig(currentActive.environment).logtoAppId,
+          vaultSlotFor(currentActive.environment, currentActive.userUuid),
+        );
+      }
+      await restoreTokensToActive(targetSlot, resolveConfig(target.environment).logtoAppId);
+      await onCommitRegistry(switchActiveAccount(registryRef.current, target.id));
+      signOutDeviceRuntime();
+      clearLauncherShortcuts();
+      setAuthFailure(null);
+      onActivateSession(target.environment);
+    } finally {
+      accountBusyRef.current = false;
+      setAccountBusy(false);
+    }
+  }, [isAuthenticated, onActivateSession, onCommitRegistry]);
+
+  const addAccount = useCallback(async (targetEnvironment: CohubEnvironment): Promise<{ cancelled?: boolean }> => {
+    if (accountBusyRef.current) return { cancelled: true };
+    accountBusyRef.current = true;
+    setAccountBusy(true);
+    const currentActive = getActiveAccount(registryRef.current);
+    const targetResolved = resolveConfig(targetEnvironment);
+    const tempClient = new LogtoClient(logtoConfig(targetEnvironment));
+    try {
+      if (currentActive && isAuthenticated) {
+        await snapshotActiveTokens(
+          resolveConfig(currentActive.environment).logtoAppId,
+          vaultSlotFor(currentActive.environment, currentActive.userUuid),
+        );
+      }
+      await clearActiveTokens(targetResolved.logtoAppId);
+      recordDebugEvent("auth.add_account", { phase: "start", environment: targetEnvironment });
+      await tempClient.signIn({
+        redirectUri: targetResolved.redirectUri,
+        prompt: [Prompt.Login, Prompt.Consent],
+      });
+      const accessClaims = await withTimeout(
+        tempClient.getAccessTokenClaims(targetResolved.apiResource),
+        "Reading account identity",
+      );
+      const userUuid = typeof accessClaims.talesofai_uuid === "string" && accessClaims.talesofai_uuid.trim()
+        ? accessClaims.talesofai_uuid.trim()
+        : null;
+      if (!userUuid) throw new Error(translate("data.identityMissing"));
+      const idClaims = await tempClient.getIdTokenClaims().catch(() => ({} as ProfileClaims));
+      const profile = userFromClaims(idClaims as ProfileClaims);
+      await snapshotActiveTokens(targetResolved.logtoAppId, vaultSlotFor(targetEnvironment, userUuid));
+      const nextRegistry = upsertAccount(
+        registryRef.current,
+        { environment: targetEnvironment, userUuid, name: profile.name, email: profile.email, avatar: profile.avatar },
+        { activate: true },
+      );
+      await onCommitRegistry(nextRegistry);
+      signOutDeviceRuntime();
+      clearLauncherShortcuts();
+      setAuthFailure(null);
+      recordDebugEvent("auth.add_account", { phase: "end", environment: targetEnvironment });
+      onActivateSession(targetEnvironment);
+      return {};
+    } catch (error) {
+      if (currentActive && isAuthenticated && currentActive.environment === targetEnvironment) {
+        await restoreTokensToActive(
+          vaultSlotFor(currentActive.environment, currentActive.userUuid),
+          targetResolved.logtoAppId,
+        ).catch(() => undefined);
+      }
+      const sessionType = tempClient.authSessionResult?.type;
+      if (sessionType === "cancel" || sessionType === "dismiss") {
+        recordDebugEvent("auth.add_account", { phase: "cancelled", environment: targetEnvironment });
+        return { cancelled: true };
+      }
+      recordDebugEvent("auth.add_account", {
+        phase: "failed",
+        environment: targetEnvironment,
+        message: error instanceof Error ? error.message : String(error),
+      });
+      throw error;
+    } finally {
+      accountBusyRef.current = false;
+      setAccountBusy(false);
+    }
+  }, [isAuthenticated, onActivateSession, onCommitRegistry]);
+
+  const signOutCurrentAccount = useCallback(async (options?: { clearCache?: () => Promise<void> }) => {
+    if (accountBusyRef.current) return;
+    accountBusyRef.current = true;
+    setAccountBusy(true);
+    try {
+      if (options?.clearCache) {
+        await options.clearCache();
+      }
+      await signOut();
+      const currentUuid = identityUuidRef.current;
+      const currentId = registryRef.current.activeAccountId
+        ?? (currentUuid ? accountIdFor(environmentRef.current, currentUuid) : null);
+      if (currentId) {
+        const current = registryRef.current.accounts.find((account) => account.id === currentId);
+        if (current) {
+          await deleteVaultSlot(vaultSlotFor(current.environment, current.userUuid)).catch(() => undefined);
+          const { registry: nextRegistry, nextActive } = removeAccount(registryRef.current, current.id);
+          await onCommitRegistry(nextRegistry);
+          signOutDeviceRuntime();
+          clearLauncherShortcuts();
+          if (nextActive && (await hasVaultTokens(vaultSlotFor(nextActive.environment, nextActive.userUuid)))) {
+            await restoreTokensToActive(
+              vaultSlotFor(nextActive.environment, nextActive.userUuid),
+              resolveConfig(nextActive.environment).logtoAppId,
+            );
+            onActivateSession(nextActive.environment);
+          }
+        }
+      }
+    } finally {
+      accountBusyRef.current = false;
+      setAccountBusy(false);
+    }
+  }, [onActivateSession, onCommitRegistry, signOut]);
+
+  const removeSavedAccount = useCallback(async (accountId: string, options?: { clearCache?: () => Promise<void> }) => {
+    const currentRegistry = registryRef.current;
+    if (accountId === currentRegistry.activeAccountId && isAuthenticated) {
+      await signOutCurrentAccount(options);
+      return;
+    }
+    if (accountBusyRef.current) return;
+    const target = currentRegistry.accounts.find((account) => account.id === accountId);
+    if (!target) return;
+    accountBusyRef.current = true;
+    setAccountBusy(true);
+    try {
+      await clearUserCache(accountUserKey(target.environment, target.userUuid)).catch(() => undefined);
+      await deleteVaultSlot(vaultSlotFor(target.environment, target.userUuid)).catch(() => undefined);
+      const { registry: nextRegistry } = removeAccount(registryRef.current, target.id);
+      await onCommitRegistry(nextRegistry);
+    } finally {
+      accountBusyRef.current = false;
+      setAccountBusy(false);
+    }
+  }, [isAuthenticated, onCommitRegistry, signOutCurrentAccount]);
+
+  const sortedAccounts = useMemo(
+    () => sortAccounts(registry.accounts, registry.activeAccountId),
+    [registry.accounts, registry.activeAccountId],
+  );
+  const activeAccount = useMemo(() => getActiveAccount(registry), [registry]);
+
+  const accountContextValue = useMemo<AccountContextValue>(() => ({
+    accounts: sortedAccounts,
+    activeAccount,
+    environment,
+    busy: accountBusy,
+    switchAccount,
+    addAccount,
+    signOutCurrentAccount,
+    removeSavedAccount,
+  }), [accountBusy, activeAccount, addAccount, environment, removeSavedAccount, signOutCurrentAccount, sortedAccounts, switchAccount]);
+
   useEffect(() => {
     if (isInitialized) void SplashScreen.hideAsync();
   }, [isInitialized]);
@@ -252,10 +535,34 @@ function NativeRoot({ environment, onSelectEnvironment }: { environment: CohubEn
   }, [isAuthenticated, isInitialized]);
 
   if (!isInitialized) return <LoadingScreen />;
-  if (offlineSnapshot) return <AppProvider key="offline-snapshot" userUuid={OFFLINE_SNAPSHOT_USER_UUID} getAccessToken={offlineAccessToken} getAuthSessionVersion={getAuthSessionVersion} onUnauthorized={onUnauthorized}><Navigation theme={theme} /></AppProvider>;
-  if (!isAuthenticated || (authError && !identity.uuid)) return <AuthScreen environment={environment} onSelectEnvironment={onSelectEnvironment} onSignIn={handleSignIn} loading={authLoading} error={authError} />;
+  if (offlineSnapshot) return (
+    <AccountContext.Provider value={accountContextValue}>
+      <AppProvider key="offline-snapshot" userUuid={OFFLINE_SNAPSHOT_USER_UUID} getAccessToken={offlineAccessToken} getAuthSessionVersion={getAuthSessionVersion} onUnauthorized={onUnauthorized}><Navigation theme={theme} /></AppProvider>
+    </AccountContext.Provider>
+  );
+  if (!isAuthenticated || (authError && !identity.uuid)) return (
+    <AccountContext.Provider value={accountContextValue}>
+      <AuthScreen
+        environment={environment}
+        onSelectEnvironment={onSelectEnvironment}
+        onSignIn={handleSignIn}
+        loading={authLoading || accountBusy}
+        error={authError}
+        savedAccounts={sortedAccounts}
+        onSwitchAccount={(accountId) => {
+          void switchAccount(accountId).catch((error) => {
+            setAuthFailure({ environment, message: error instanceof Error ? error.message : translate("accounts.switchError") });
+          });
+        }}
+      />
+    </AccountContext.Provider>
+  );
   if (identity.authenticated !== isAuthenticated || !identity.uuid) return <LoadingScreen />;
-  return <AppProvider key={identity.uuid} userUuid={identity.uuid} getAccessToken={getAccessToken} getAuthSessionVersion={getAuthSessionVersion} onUnauthorized={onUnauthorized}><Navigation theme={theme} /></AppProvider>;
+  return (
+    <AccountContext.Provider value={accountContextValue}>
+      <AppProvider key={`${environment}:${identity.uuid}`} userUuid={identity.uuid} getAccessToken={getAccessToken} getAuthSessionVersion={getAuthSessionVersion} onUnauthorized={onUnauthorized}><Navigation theme={theme} /></AppProvider>
+    </AccountContext.Provider>
+  );
 }
 
 /** Marks a scrolling element for the moment it moves, so global.css shows its scrollbar only then (and on hover). */

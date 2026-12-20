@@ -158,6 +158,22 @@ export const zh: Record<TranslationKey, string> = {
   "auth.environment.dev": "开发",
   "auth.secure": "通过 Logto 安全登录",
 
+  // Multi-account management
+  "accounts.title": "账号",
+  "accounts.switch": "切换账号",
+  "accounts.saved": "已登录账号",
+  "accounts.add": "添加账号",
+  "accounts.hint": "无需退出即可在多个账号间切换",
+  "accounts.switchError": "无法切换账号。",
+  "accounts.addError": "无法添加账号。",
+  "accounts.removeError": "无法移除账号。",
+  "accounts.sessionExpired": "该账号登录已失效，请重新登录。",
+  "accounts.remove.title": "移除账号？",
+  "accounts.remove.body": "从本设备移除 {name} 及其本地缓存？",
+  "accounts.remove.action": "移除 {name}",
+  "accounts.signOut.subtitle": "将自动切换到下一个已登录账号。",
+  "accounts.signOut.body": "此账号在本设备的缓存将被清除，其他已登录账号不受影响。",
+
   // Chats tab
   "chats.source.all": "全部",
   "chats.source.human": "人类",
