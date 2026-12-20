@@ -1336,7 +1336,7 @@ for (const [tab, component, expectedRequests] of [
 
   state.spaces = []; state.spacesError = null;
   render().find((node) => node.type === "EmptyState").props.action.onPress();
-  assert.equal(destination, "/(tabs)/spaces");
+  assert.equal(destination, "/(tabs)/(spaces)/spaces");
 }
 
 // Tap targets remain usable with large text, and empty-state actions have visible labels.

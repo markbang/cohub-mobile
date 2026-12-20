@@ -46,7 +46,7 @@ export default function NewChatScreen() {
   };
 
   const empty = state.spaces.length === 0
-    ? state.booting || state.refreshing ? <LoadingFlatRows count={4} leading="avatar" /> : error ? null : <EmptyState icon="layers" title={t("newChat.noSpaces")} description={t("newChat.createSpaceHint")} action={{ icon: "layers", label: t("tabs.spaces"), onPress: () => router.dismissTo("/(tabs)/spaces") }} />
+    ? state.booting || state.refreshing ? <LoadingFlatRows count={4} leading="avatar" /> : error ? null : <EmptyState icon="layers" title={t("newChat.noSpaces")} description={t("newChat.createSpaceHint")} action={{ icon: "layers", label: t("tabs.spaces"), onPress: () => router.dismissTo("/(tabs)/(spaces)/spaces") }} />
     : <EmptyState icon="search" title={t("spaces.empty.matching.title")} description={t("spaces.empty.matching.body")} />;
 
   useNativeHeader({

@@ -9,6 +9,6 @@ import { uiSnapshots } from "@/src/config";
  */
 export default function TabBarFixtureScreen() {
   const { shift } = useLocalSearchParams<{ shift?: string }>();
-  if (!uiSnapshots) return <Redirect href="/(tabs)" />;
+  if (!uiSnapshots) return <Redirect href="/(tabs)/(chats)" />;
   return <TabBarFixtureList shift={shift === "b" ? "b" : "a"} />;
 }
