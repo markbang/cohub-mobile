@@ -85,7 +85,7 @@ import { imageThumbnailUrl, modelFormat } from "../src/data/media.ts";
 import { createRelatedSessionStore, sentBy, sentFrom, sentSessions } from "../src/data/related-sessions.ts";
 import { fileImageUri, resolveSandboxImage, sandboxImageQuery } from "../src/data/sandbox-images.ts";
 import { COHUB_WEB_ORIGIN_SOURCE as MESSAGE_LINK_ORIGIN_SOURCE, messageMarkdownImages, resolveMessageLink, workspaceFilePath } from "../src/data/message-links.ts";
-import { parseMarkdownFrontmatter, prepareMarkdownDocument, resolveDocumentLink, resolveDocumentWorkspacePath } from "../src/data/markdown-document.ts";
+import { isSvgImageUrl, parseMarkdownFrontmatter, parseSvgDimensions, prepareMarkdownDocument, resolveDocumentLink, resolveDocumentWorkspacePath } from "../src/data/markdown-document.ts";
 import { applyInboxChanged, applyInboxRead, hasInboxUnreadFor, INBOX_SUMMARY_KEY, inboxCopy, inboxListKey, inboxTarget, inboxUnreadLabel, isInboxChanged, markInboxRead, upsertInboxItems } from "../src/data/inbox.ts";
 import { applyComposerDisplayEdit, COHUB_WEB_ORIGIN_SOURCE, draftMentions, extractSpaceMentions, mentionDisplayText, detectSpaceMentionTrigger, findCohubLinks, restoreDraftMentions, insertSpaceMention, replaceCohubLinks, selectSpaceMentionSuggestions, textMatchScore } from "../src/data/space-mentions.ts";
 import { androidUpdateApkUrl, selectYaotaAndroidUpdate, validateAndroidUpdateAsset, verifyAndroidUpdateIntegrity } from "../src/data/update-assets.ts";
@@ -2319,7 +2319,7 @@ const bubbleScope = {
   setImageViewerPayload: () => {},
   DOCUMENT_MD4C_FLAGS: { latexMath: true, admonitions: true, highlight: true },
   FrontmatterCard: "FrontmatterCard",
-  DocumentImage: "DocumentImage",
+  DocumentImageGroup: "DocumentImageGroup",
   TEXT_FAMILY: undefined,
   NO_PATHS: [],
   BubbleContext: null,
@@ -2333,11 +2333,11 @@ const bubbleRender = bubbleModule.MessageContent;
 const docTree = bubbleModule.MarkdownDocument({ markdown: "- [ ] task\n\n![Remote](https://cdn.example/pic.png)", spaceId: "space" });
 const docChildren = docTree.props.children.flat();
 const docMarkdownNode = docChildren.find((child) => child?.type === "EnrichedMarkdownText");
-const docImageNode = docChildren.find((child) => child?.type === "DocumentImage");
+const docImageGroupNode = docChildren.find((child) => child?.type === "DocumentImageGroup");
 assert.equal(docMarkdownNode?.props.enableTaskListItemToggle, false, "a file preview cannot toggle tasks it would not save");
 assert.equal(typeof docMarkdownNode?.props.onImagePress, "function", "tapping an inline image in a file preview opens the image viewer");
-assert.equal(docImageNode?.props.uri, "https://cdn.example/pic.png", "standalone remote images render via native React Native Image");
-assert.equal(docImageNode?.props.alt, "Remote");
+assert.equal(docImageGroupNode?.props.items[0]?.uri, "https://cdn.example/pic.png", "standalone remote images render via DocumentImageGroup");
+assert.equal(docImageGroupNode?.props.items[0]?.alt, "Remote");
 const markdownTheme = { mode: "dark", colors: { text: "#f7f8fa", textMuted: "muted", textSecondary: "secondary", borderStrong: "border-strong", accentBorder: "accent-border", accent: "accent", border: "border", surfaceRaised: "raised", userBubbleCodeBackground: "user-code" } };
 const userInlineCode = bubbleModule.enrichedMarkdownStyle(markdownTheme, "#fff6f0", "user-link", true).code;
 assert.equal(userInlineCode.color, "#fff6f0", "inline code on a user bubble keeps the bubble foreground");
@@ -5673,26 +5673,61 @@ for (const notFile of ["#top", "//cdn.example/a.png", "www.example.com/a.png", "
     "data:image/jpeg;base64,AAAA",
     "https://signed.example/logo.webp",
   ]);
-  const imageSegments = resolved.segments.filter((s) => s.kind === "image");
+  const imageGroups = resolved.segments.filter((s) => s.kind === "image-group");
   assert.deepEqual(
-    imageSegments.map((s) => ({ uri: s.uri, alt: s.alt })),
+    imageGroups.flatMap((g) => g.items.map((item) => ({ uri: item.uri, alt: item.alt }))),
     [
       { uri: "https://cdn.example/remote.png", alt: "Remote" },
       { uri: "https://signed.example/diagram.png?sig=1(2)", alt: "Local" },
       { uri: "data:image/jpeg;base64,AAAA", alt: "Screen" },
       { uri: "https://signed.example/logo.webp", alt: "Ref" },
     ],
-    "standalone remote, local, HTML, and reference images split into DocumentImage segments in order",
+    "standalone remote, local, HTML, and reference images split into DocumentImageGroup segments in order",
   );
 
-  const multilineHtml = prepareMarkdownDocument(
-    "Intro\n\n<p align=\"center\">\n  <a href=\"https://example.com\">\n    <img\n      src=\"https://cdn.example/hero.png\"\n      alt=\"Hero\"\n      width=\"600\"\n    />\n  </a>\n</p>\n\nOutro",
-  );
-  assert.deepEqual(
-    multilineHtml.segments.filter((s) => s.kind === "image"),
-    [{ kind: "image", uri: "https://cdn.example/hero.png", alt: "Hero", linkUrl: "https://example.com" }],
-    "multi-line HTML image wrappers extract cleanly into image segments",
-  );
+  // Standard README layout: centered 96x96 icon, horizontal row of SVG badges, 100% screenshot.
+  assert.equal(isSvgImageUrl("https://github.com/markbang/cohub-mobile/actions/workflows/ci.yml/badge.svg"), true);
+  assert.equal(isSvgImageUrl("https://img.shields.io/badge/test-pass-green"), true);
+  assert.equal(isSvgImageUrl("https://cdn.example/photo.png"), false);
+  assert.deepEqual(parseSvgDimensions("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"92\" height=\"20\"></svg>"), { width: 92, height: 20 });
+  assert.deepEqual(parseSvgDimensions("<svg viewBox=\"0 0 120 24\"></svg>"), { width: 120, height: 24 });
+
+  const readmeSample = [
+    "<p align=\"center\">",
+    "  <img src=\"landing/icon.png\" width=\"96\" height=\"96\" alt=\"Cohub Mobile app icon\" />",
+    "</p>",
+    "",
+    "# Cohub Mobile",
+    "",
+    "[![CI](https://github.com/markbang/cohub-mobile/actions/workflows/ci.yml/badge.svg)](https://github.com/markbang/cohub-mobile/actions/workflows/ci.yml)",
+    "[![Security](https://github.com/markbang/cohub-mobile/actions/workflows/security.yml/badge.svg)](https://github.com/markbang/cohub-mobile/actions/workflows/security.yml)",
+    "",
+    "<p align=\"center\">",
+    "  <img src=\"docs/screenshots.webp\" width=\"100%\" alt=\"Screenshots\" />",
+    "</p>",
+  ].join("\n");
+  const readmePrepared = prepareMarkdownDocument(readmeSample, {
+    basePath: "README.md",
+    resolvedImages: new Map([
+      ["landing/icon.png", "https://signed.example/icon.png"],
+      ["docs/screenshots.webp", "https://signed.example/screenshots.webp"],
+    ]),
+  });
+  const readmeGroups = readmePrepared.segments.filter((s) => s.kind === "image-group");
+  assert.equal(readmeGroups.length, 3);
+  assert.deepEqual(readmeGroups[0], {
+    kind: "image-group",
+    align: "center",
+    items: [{ uri: "https://signed.example/icon.png", alt: "Cohub Mobile app icon", width: 96, height: 96 }],
+  });
+  assert.equal(readmeGroups[1]?.items.length, 2, "consecutive badges in one paragraph share a horizontal row");
+  assert.equal(readmeGroups[1]?.items[0]?.isSvg, true);
+  assert.equal(readmeGroups[1]?.items[0]?.linkUrl, "https://github.com/markbang/cohub-mobile/actions/workflows/ci.yml");
+  assert.deepEqual(readmeGroups[2], {
+    kind: "image-group",
+    align: "center",
+    items: [{ uri: "https://signed.example/screenshots.webp", alt: "Screenshots", widthPercent: 100 }],
+  });
 }
 
 // Permanent sandbox images are read once; temporary Runtime links refresh before expiry.

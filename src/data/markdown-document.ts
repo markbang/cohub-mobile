@@ -15,9 +15,13 @@ const REFERENCE_DEF = /^( {0,3}\[([^\]]+)\]:[ \t]*)(<[^>\r\n]*>|[^\s]+)(.*)$/;
 const HTML_IMG_TAG = /<img\b([^>]*?)\/?>/gi;
 const HTML_ANCHOR_IMG = /<a\b([^>]*?)>\s*(<img\b[^>]*?\/?>)\s*<\/a>/gi;
 const HTML_ATTR = /\b([a-zA-Z_:][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
+const HTML_OPEN_ALIGN = /<(?:p|div|figure)\b[^>]*\balign\s*=\s*(?:"(left|center|right)"|'(left|center|right)'|(left|center|right))/i;
+const HTML_CENTER_TAG = /<center\b/i;
 const HTML_WRAPPER_TAG = /^\s*<\/?(?:p|div|center|figure|picture|source|figcaption)\b[^>]*>\s*$/i;
 const HTML_IMG_WRAPPER_LINE = /^\s*(?:<(?:p|div|center|figure|picture)\b[^>]*>\s*)+((?:(?:<a\b[^>]*>\s*)?<img\b[^>]*?\/?>(?:\s*<\/a>)?\s*)+)(?:<\/(?:p|div|center|figure|picture)>\s*)+\s*$/i;
 const STANDALONE_REF_IMAGE = /^!\[([^\]]*)\](?:\[([^\]]*)\])?$/;
+const SVG_TAG = /<svg\b([^>]*)>/i;
+const SVG_BADGE_HOSTS = new Set(["img.shields.io", "badgen.net", "flat.badgen.net", "badge.fury.io"]);
 
 export type MarkdownFrontmatterEntry = {
   key: string;
@@ -30,9 +34,21 @@ export type ParsedMarkdownFrontmatter = {
   entries: MarkdownFrontmatterEntry[];
 };
 
+export type DocumentImageAlign = "left" | "center" | "right";
+
+export type DocumentImageItem = {
+  uri: string;
+  alt: string;
+  linkUrl?: string;
+  width?: number;
+  height?: number;
+  widthPercent?: number;
+  isSvg?: boolean;
+};
+
 export type MarkdownDocumentSegment =
   | { kind: "markdown"; markdown: string }
-  | { kind: "image"; uri: string; alt: string; linkUrl?: string };
+  | { kind: "image-group"; align?: DocumentImageAlign; items: DocumentImageItem[] };
 
 function unquoteScalar(value: string) {
   const trimmed = value.trim();
@@ -206,6 +222,43 @@ export function resolveDocumentLink(url: string, basePath?: string | null): Reso
   return path ? { kind: "file", path } : null;
 }
 
+/** Identifies SVG image URLs (`.svg`, `data:image/svg+xml`, and common SVG badge hosts). */
+export function isSvgImageUrl(url: string): boolean {
+  const trimmed = url.trim();
+  if (/^data:image\/svg\+xml/i.test(trimmed)) return true;
+  try {
+    const parsed = new URL(trimmed);
+    const pathname = parsed.pathname.toLowerCase();
+    if (pathname.endsWith(".svg")) return true;
+    return SVG_BADGE_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return stripQueryAndHash(trimmed).toLowerCase().endsWith(".svg");
+  }
+}
+
+/** Extracts intrinsic width & height from an SVG document's root `<svg>` attributes or `viewBox`. */
+export function parseSvgDimensions(xml: string): { width: number; height: number } | null {
+  const match = SVG_TAG.exec(xml);
+  if (!match) return null;
+  const attrs = parseHtmlAttrs(match[1] ?? "");
+  const parsePx = (value: string | undefined) => {
+    if (!value || value.includes("%")) return null;
+    const n = Number.parseFloat(value);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  };
+  const width = parsePx(attrs.width);
+  const height = parsePx(attrs.height);
+  if (width && height) return { width, height };
+  const viewBox = attrs.viewbox;
+  if (viewBox) {
+    const parts = viewBox.trim().split(/[\s,]+/).map(Number);
+    if (parts.length === 4 && Number.isFinite(parts[2]) && Number.isFinite(parts[3]) && parts[2]! > 0 && parts[3]! > 0) {
+      return { width: width ?? parts[2]!, height: height ?? parts[3]! };
+    }
+  }
+  return null;
+}
+
 function isRasterImagePath(path: string) {
   const name = path.slice(path.lastIndexOf("/") + 1);
   const dot = name.lastIndexOf(".");
@@ -250,19 +303,57 @@ function parseHtmlAttrs(attrsRaw: string): Record<string, string> {
   return attrs;
 }
 
-function htmlImgToMarkdown(attrsRaw: string): string | null {
+function parseDimensionAttr(raw: string | undefined): { px?: number; percent?: number } {
+  if (!raw) return {};
+  const trimmed = raw.trim();
+  if (trimmed.endsWith("%")) {
+    const pct = Number.parseFloat(trimmed.slice(0, -1));
+    return Number.isFinite(pct) && pct > 0 && pct <= 100 ? { percent: pct } : {};
+  }
+  const px = Number.parseFloat(trimmed);
+  return Number.isFinite(px) && px > 0 ? { px } : {};
+}
+
+type HtmlImageHints = {
+  width?: number;
+  height?: number;
+  widthPercent?: number;
+};
+
+function extractParagraphAlignment(text: string): DocumentImageAlign | undefined {
+  if (HTML_CENTER_TAG.test(text)) return "center";
+  const match = HTML_OPEN_ALIGN.exec(text);
+  const value = (match?.[1] ?? match?.[2] ?? match?.[3])?.toLowerCase();
+  if (value === "left" || value === "center" || value === "right") return value;
+  return undefined;
+}
+
+function htmlImgToMarkdown(attrsRaw: string, hints: Map<string, HtmlImageHints>): string | null {
   const attrs = parseHtmlAttrs(attrsRaw);
   const src = attrs.src?.trim();
   if (!src) return null;
+  const w = parseDimensionAttr(attrs.width);
+  const h = parseDimensionAttr(attrs.height);
+  if (w.px || h.px || w.percent) {
+    hints.set(src, {
+      ...(w.px ? { width: w.px } : null),
+      ...(h.px ? { height: h.px } : null),
+      ...(w.percent ? { widthPercent: w.percent } : null),
+    });
+  }
   const alt = (attrs.alt ?? "").replace(/[\r\n]+/g, " ").replace(/[[\]]/g, "\\$&");
   const title = attrs.title ? ` "${attrs.title.replace(/"/g, "\\\"")}"` : "";
   return `![${alt}](${escapeAngleDestination(src)}${title})`;
 }
 
 /** Converts raw HTML `<img>` tags (including multi-line wrappers and `<a href><img/></a>`) to Markdown. */
-function normalizeHtmlImagesInParagraph(text: string): string {
-  if (!/<img\b/i.test(text)) return text;
+function normalizeHtmlImagesInParagraph(
+  text: string,
+  hints: Map<string, HtmlImageHints>,
+): { text: string; align?: DocumentImageAlign } {
+  if (!/<img\b/i.test(text)) return { text };
 
+  const align = extractParagraphAlignment(text);
   // Collapse multi-line `<img\n  src="..."\n/>` into a single line so line-based processing works.
   const collapsed = text.replace(/<img\b[^>]*?\/?>/gi, (tag) => tag.replace(/\s*\r?\n\s*/g, " "));
 
@@ -291,7 +382,7 @@ function normalizeHtmlImagesInParagraph(text: string): string {
     if (inCode(start)) continue;
     const href = parseHtmlAttrs(aMatch[1] ?? "").href?.trim();
     const imgMatch = /<img\b([^>]*?)\/?>/i.exec(aMatch[2] ?? "");
-    const imgMd = imgMatch ? htmlImgToMarkdown(imgMatch[1] ?? "") : null;
+    const imgMd = imgMatch ? htmlImgToMarkdown(imgMatch[1] ?? "", hints) : null;
     if (!imgMd) continue;
     linked += unwrapped.slice(copied, start) + (href ? `[${imgMd}](${escapeAngleDestination(href)})` : imgMd);
     copied = end;
@@ -308,12 +399,12 @@ function normalizeHtmlImagesInParagraph(text: string): string {
     const start = match.index;
     const end = start + match[0].length;
     if (code2.some(([cStart, cEnd]) => start >= cStart && start < cEnd)) continue;
-    const replacement = htmlImgToMarkdown(match[1] ?? "");
+    const replacement = htmlImgToMarkdown(match[1] ?? "", hints);
     if (!replacement) continue;
     out += afterAnchors.slice(copied2, start) + replacement;
     copied2 = end;
   }
-  return copied2 === 0 ? afterAnchors : out + afterAnchors.slice(copied2);
+  return { text: copied2 === 0 ? afterAnchors : out + afterAnchors.slice(copied2), align };
 }
 
 /** End of an inline link destination starting at `from` (CommonMark: `<…>`, or balanced parentheses), or -1. */
@@ -421,6 +512,7 @@ type RewriteContext = {
   workspaceImagePaths: string[];
   imageUrls: string[];
   refDefs: Map<string, string>;
+  htmlHints: Map<string, HtmlImageHints>;
 };
 
 function recordWorkspaceImage(ctx: RewriteContext, path: string) {
@@ -435,8 +527,10 @@ function unescapeDestination(rawDest: string) {
   return (rawDest.startsWith("<") ? rawDest.slice(1, -1) : rawDest).replace(ESCAPED_PUNCTUATION, "$1").trim();
 }
 
+type ParsedStandaloneImage = { alt: string; dest: string; linkUrl?: string };
+
 /** Parses a standalone inline image (`![alt](dest)`) or linked image (`[![alt](dest)](href)`). */
-function parseStandaloneInlineImage(line: string): { alt: string; dest: string; linkUrl?: string } | null {
+function parseStandaloneInlineImage(line: string): ParsedStandaloneImage | null {
   const trimmed = line.trim();
   if (!trimmed) return null;
 
@@ -493,7 +587,7 @@ function parseStandaloneInlineImage(line: string): { alt: string; dest: string; 
 }
 
 /** Parses a standalone reference image (`![alt][id]` or `![alt][]` or `![alt]`) against `refDefs`. */
-function parseStandaloneRefImage(line: string, refDefs: ReadonlyMap<string, string>): { alt: string; dest: string; linkUrl?: string } | null {
+function parseStandaloneRefImage(line: string, refDefs: ReadonlyMap<string, string>): ParsedStandaloneImage | null {
   const trimmed = line.trim();
   const match = STANDALONE_REF_IMAGE.exec(trimmed);
   if (!match) return null;
@@ -503,9 +597,56 @@ function parseStandaloneRefImage(line: string, refDefs: ReadonlyMap<string, stri
   return dest ? { alt, dest } : null;
 }
 
-function rewriteDocumentParagraph(rawText: string, ctx: RewriteContext, asText = false): string {
-  const text = normalizeHtmlImagesInParagraph(rawText);
-  if (!text.includes("](")) return text;
+/** Parses a line consisting solely of one or more whitespace-separated images (e.g. a row of badges). */
+function parseImageLine(line: string, refDefs: ReadonlyMap<string, string>): ParsedStandaloneImage[] | null {
+  const trimmed = line.trim();
+  if (!trimmed) return null;
+  const single = parseStandaloneInlineImage(trimmed) ?? parseStandaloneRefImage(trimmed, refDefs);
+  if (single) return [single];
+
+  // Try splitting multiple images on the same line (e.g. `[![a](u1)](l1) [![b](u2)](l2)`).
+  const items: ParsedStandaloneImage[] = [];
+  let cursor = 0;
+  while (cursor < trimmed.length) {
+    while (cursor < trimmed.length && /\s/.test(trimmed[cursor]!)) cursor += 1;
+    if (cursor >= trimmed.length) break;
+    if (trimmed.startsWith("[![", cursor) || trimmed.startsWith("![", cursor)) {
+      let depth = 0;
+      let closeBracket = -1;
+      const startBracket = trimmed[cursor] === "[" ? cursor : cursor + 1;
+      for (let i = startBracket + 1; i < trimmed.length; i += 1) {
+        if (escaped(trimmed, i)) continue;
+        if (trimmed[i] === "[") depth += 1;
+        else if (trimmed[i] === "]") {
+          if (depth === 0) {
+            closeBracket = i;
+            break;
+          }
+          depth -= 1;
+        }
+      }
+      if (closeBracket < 0 || trimmed[closeBracket + 1] !== "(") return null;
+      const target = inlineTarget(trimmed, closeBracket + 1);
+      if (!target) return null;
+      const token = trimmed.slice(cursor, target.close + 1);
+      const parsed = parseStandaloneInlineImage(token);
+      if (!parsed) return null;
+      items.push(parsed);
+      cursor = target.close + 1;
+      continue;
+    }
+    return null;
+  }
+  return items.length > 0 ? items : null;
+}
+
+function rewriteDocumentParagraph(
+  rawText: string,
+  ctx: RewriteContext,
+  asText = false,
+): { text: string; align?: DocumentImageAlign } {
+  const { text, align } = normalizeHtmlImagesInParagraph(rawText, ctx.htmlHints);
+  if (!text.includes("](")) return { text, align };
 
   const code = codeRanges(text);
   const inCode = (index: number) => code.some(([start, end]) => index >= start && index < end);
@@ -547,7 +688,7 @@ function rewriteDocumentParagraph(rawText: string, ctx: RewriteContext, asText =
 
     const unescaped = unescapeDestination(text.slice(target.start, target.end));
     if (isRenderableImageUrl(unescaped)) {
-      recordImageUrl(ctx, unescaped);
+      if (!isSvgImageUrl(unescaped)) recordImageUrl(ctx, unescaped);
       continue;
     }
 
@@ -559,6 +700,8 @@ function rewriteDocumentParagraph(rawText: string, ctx: RewriteContext, asText =
       recordWorkspaceImage(ctx, workspacePath);
       const resolvedUrl = ctx.resolvedImages?.get(workspacePath);
       if (resolvedUrl) {
+        const hint = ctx.htmlHints.get(unescaped);
+        if (hint) ctx.htmlHints.set(resolvedUrl, hint);
         recordImageUrl(ctx, resolvedUrl);
         out += `${text.slice(copied, target.start)}${escapeAngleDestination(resolvedUrl)}`;
         copied = target.end;
@@ -569,7 +712,7 @@ function rewriteDocumentParagraph(rawText: string, ctx: RewriteContext, asText =
 
     // While a workspace image is still loading (or fails/is non-raster like SVG), render it as a
     // clickable file link instead of letting the native renderer draw an empty broken box.
-    const label = rewriteDocumentParagraph(text.slice(open + 1, close), ctx, true);
+    const label = rewriteDocumentParagraph(text.slice(open + 1, close), ctx, true).text;
     const name = label.trim() || escapeLinkLabel(workspacePath.slice(workspacePath.lastIndexOf("/") + 1));
     const destination = escapeAngleDestination(`/workspace/${workspacePath}`);
     if (asText || linkTexts.some(([start, end]) => bang > start && bang < end)) {
@@ -582,7 +725,7 @@ function rewriteDocumentParagraph(rawText: string, ctx: RewriteContext, asText =
     open = target.close;
   }
 
-  return out + text.slice(copied);
+  return { text: out + text.slice(copied), align };
 }
 
 /** Collects `[ref]: destination` definitions outside fenced code blocks so reference images can resolve. */
@@ -610,22 +753,21 @@ function collectReferenceDefinitions(lines: readonly string[]): Map<string, stri
 export type PreparedMarkdownDocument = {
   frontmatter: ParsedMarkdownFrontmatter | null;
   markdown: string;
-  /** Interleaved Markdown and standalone block image segments so images render via React Native `<Image>`. */
+  /** Interleaved Markdown and image-group segments so raster images and SVG badges render natively with layout. */
   segments: MarkdownDocumentSegment[];
   /** Workspace-relative raster image paths referenced in the document (in order, deduplicated). */
   workspaceImagePaths: string[];
-  /** All renderable image URLs currently present in the prepared document (in order, deduplicated). */
+  /** All raster image URLs in the prepared document for full-screen viewer swiping (in order, deduplicated). */
   imageUrls: string[];
 };
 
 /**
  * Prepares a `.md` file for native preview:
  * - Extracts YAML frontmatter so it renders as metadata rather than a Setext heading.
- * - Normalizes single- and multi-line HTML `<img>` tags into Markdown image syntax.
- * - Resolves workspace-relative and `/workspace/...` image paths (inline and reference-style)
- *   into `workspaceImagePaths`, substituting resolved URLs in-place.
- * - Splits standalone block images into `segments` so React Native's `<Image>` renders them
- *   reliably on both iOS and Android (bypassing `ENRMImageAttachment`'s zero-width redraw bug).
+ * - Normalizes single- and multi-line HTML `<img>` tags while preserving `width`, `height`, and `align`.
+ * - Resolves workspace-relative and `/workspace/...` image paths (inline and reference-style).
+ * - Groups consecutive images in the same paragraph (e.g. README badge rows) into `image-group`
+ *   segments so raster images render via React Native `<Image>` and SVG badges render via `<SvgXml>`.
  */
 export function prepareMarkdownDocument(
   source: string,
@@ -640,6 +782,7 @@ export function prepareMarkdownDocument(
     workspaceImagePaths: [],
     imageUrls: [],
     refDefs: collectReferenceDefinitions(lines),
+    htmlHints: new Map(),
   };
 
   const out: string[] = [];
@@ -655,40 +798,63 @@ export function prepareMarkdownDocument(
   let paragraph: string[] = [];
   const flushParagraph = () => {
     if (!paragraph.length) return;
-    const rewritten = rewriteDocumentParagraph(paragraph.join("\n"), ctx);
+    const { text: rewritten, align } = rewriteDocumentParagraph(paragraph.join("\n"), ctx);
     paragraph = [];
     out.push(rewritten);
+
+    let pendingImages: DocumentImageItem[] = [];
+    const flushImages = () => {
+      if (!pendingImages.length) return;
+      flushMarkdownChunk();
+      rawSegments.push({
+        kind: "image-group",
+        ...(align ? { align } : null),
+        items: pendingImages,
+      });
+      pendingImages = [];
+    };
 
     for (const partLine of rewritten.split("\n")) {
       // Only promote top-level standalone images (not indented list/blockquote content).
       if (!partLine.trimStart().startsWith(">") && !LIST_ITEM.test(partLine)) {
-        const parsed = parseStandaloneInlineImage(partLine) ?? parseStandaloneRefImage(partLine, ctx.refDefs);
-        if (parsed) {
-          let resolvedUri: string | null = null;
-          if (isRenderableImageUrl(parsed.dest)) {
-            resolvedUri = parsed.dest;
-          } else {
-            const wsPath = resolveDocumentWorkspacePath(parsed.dest, ctx.basePath);
-            if (wsPath && isRasterImagePath(wsPath)) {
-              recordWorkspaceImage(ctx, wsPath);
-              resolvedUri = ctx.resolvedImages?.get(wsPath) ?? null;
+        const parsedList = parseImageLine(partLine, ctx.refDefs);
+        if (parsedList) {
+          const resolvedItems: DocumentImageItem[] = [];
+          for (const parsed of parsedList) {
+            let resolvedUri: string | null = null;
+            if (isRenderableImageUrl(parsed.dest)) {
+              resolvedUri = parsed.dest;
+            } else {
+              const wsPath = resolveDocumentWorkspacePath(parsed.dest, ctx.basePath);
+              if (wsPath && isRasterImagePath(wsPath)) {
+                recordWorkspaceImage(ctx, wsPath);
+                resolvedUri = ctx.resolvedImages?.get(wsPath) ?? null;
+              }
             }
-          }
-          if (resolvedUri) {
-            recordImageUrl(ctx, resolvedUri);
-            flushMarkdownChunk();
-            rawSegments.push({
-              kind: "image",
+            if (!resolvedUri) break;
+            const isSvg = isSvgImageUrl(resolvedUri);
+            if (!isSvg && !parsed.linkUrl) recordImageUrl(ctx, resolvedUri);
+            const hint = ctx.htmlHints.get(resolvedUri) ?? ctx.htmlHints.get(parsed.dest);
+            resolvedItems.push({
               uri: resolvedUri,
               alt: parsed.alt,
               ...(parsed.linkUrl ? { linkUrl: parsed.linkUrl } : null),
+              ...(hint?.width ? { width: hint.width } : null),
+              ...(hint?.height ? { height: hint.height } : null),
+              ...(hint?.widthPercent ? { widthPercent: hint.widthPercent } : null),
+              ...(isSvg ? { isSvg: true } : null),
             });
+          }
+          if (resolvedItems.length === parsedList.length) {
+            pendingImages.push(...resolvedItems);
             continue;
           }
         }
       }
+      flushImages();
       markdownChunk.push(partLine);
     }
+    flushImages();
   };
 
   let fence: string | null = null;
@@ -742,7 +908,7 @@ export function prepareMarkdownDocument(
         const [, prefix, , rawDest, suffix] = refMatch;
         const unescaped = unescapeDestination(rawDest!);
         if (isRenderableImageUrl(unescaped)) {
-          recordImageUrl(ctx, unescaped);
+          if (!isSvgImageUrl(unescaped)) recordImageUrl(ctx, unescaped);
           out.push(line);
           refDefLines.push(line);
           continue;

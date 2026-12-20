@@ -7,6 +7,7 @@ import { useTraceTouches } from "@/src/components/use-chat-scroll-trace";
 import { FlatList, Linking, PixelRatio, Platform, Pressable, ScrollView, Share, Text, View, useWindowDimensions, type LayoutChangeEvent, type ViewStyle } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { EnrichedMarkdownText, type MarkdownStyle } from "react-native-enriched-markdown";
+import { SvgXml } from "react-native-svg";
 import Reanimated, { useReducedMotion } from "react-native-reanimated";
 import { formatElapsed, formatMessageClock } from "@/src/data/chat-format";
 import { setImageViewerPayload } from "@/src/data/image-viewer";
@@ -15,7 +16,7 @@ import { diffRuns, summarizeToolCall, toolInputDetails, type LineDelta, type Too
 import { compactionFromMessage, compactionStats, type CompactionInfo } from "@/src/data/compaction";
 import { isWebLink, openWebLink } from "@/src/platform/browser";
 import { messageMarkdownImages, resolveMessageLink } from "@/src/data/message-links";
-import { prepareMarkdownDocument, resolveDocumentLink, type ParsedMarkdownFrontmatter } from "@/src/data/markdown-document";
+import { parseSvgDimensions, prepareMarkdownDocument, resolveDocumentLink, type DocumentImageAlign, type DocumentImageItem, type ParsedMarkdownFrontmatter } from "@/src/data/markdown-document";
 import { useAppActions } from "@/src/data/context";
 import { useToast } from "@/src/components/Toast";
 import { useSandboxImageUrls } from "@/src/data/use-message-images";
@@ -327,6 +328,31 @@ function FrontmatterCard({ frontmatter }: { frontmatter: ParsedMarkdownFrontmatt
 
 const DOCUMENT_IMAGE_MAX_HEIGHT = 420;
 const DOCUMENT_IMAGE_PLACEHOLDER_HEIGHT = 180;
+const SVG_CACHE_LIMIT = 100;
+const svgXmlCache = new Map<string, string>();
+
+function rememberSvgXml(uri: string, xml: string) {
+  svgXmlCache.delete(uri);
+  svgXmlCache.set(uri, xml);
+  if (svgXmlCache.size > SVG_CACHE_LIMIT) {
+    svgXmlCache.delete(svgXmlCache.keys().next().value as string);
+  }
+}
+
+function decodeDataSvg(uri: string): string | null {
+  const match = /^data:image\/svg\+xml(;[^,]*)?,(.*)$/i.exec(uri);
+  if (!match) return null;
+  const meta = (match[1] ?? "").toLowerCase();
+  const payload = match[2] ?? "";
+  try {
+    if (meta.includes(";base64")) {
+      return typeof atob === "function" ? atob(payload) : null;
+    }
+    return decodeURIComponent(payload);
+  } catch {
+    return null;
+  }
+}
 
 function imageHostLabel(uri: string) {
   try {
@@ -336,22 +362,150 @@ function imageHostLabel(uri: string) {
   }
 }
 
-function DocumentImage({ uri, alt, onPress }: { uri: string; alt: string; onPress: () => void }) {
-  const { width: windowWidth } = useWindowDimensions();
+function computeFittedSize(
+  item: DocumentImageItem,
+  natural: { width: number; height: number } | null,
+  containerWidth: number,
+  isInlineRow: boolean,
+): { width: number; height: number } {
+  const maxWidth = Math.max(48, containerWidth);
+  if (item.width && item.height) {
+    const scale = item.width > maxWidth ? maxWidth / item.width : 1;
+    return { width: Math.round(item.width * scale), height: Math.max(16, Math.round(item.height * scale)) };
+  }
+  if (item.width) {
+    const width = Math.min(item.width, maxWidth);
+    const height = natural && natural.width > 0
+      ? Math.min(DOCUMENT_IMAGE_MAX_HEIGHT, Math.max(16, Math.round(width * (natural.height / natural.width))))
+      : Math.min(DOCUMENT_IMAGE_MAX_HEIGHT, width);
+    return { width, height };
+  }
+  if (item.widthPercent) {
+    const width = Math.max(48, Math.round(maxWidth * (item.widthPercent / 100)));
+    const height = natural && natural.width > 0
+      ? Math.min(DOCUMENT_IMAGE_MAX_HEIGHT, Math.max(48, Math.round(width * (natural.height / natural.width))))
+      : DOCUMENT_IMAGE_PLACEHOLDER_HEIGHT;
+    return { width, height };
+  }
+  if (natural && natural.width > 0 && natural.height > 0) {
+    const width = Math.min(maxWidth, natural.width);
+    let height = Math.round(width * (natural.height / natural.width));
+    if (height > DOCUMENT_IMAGE_MAX_HEIGHT) {
+      height = DOCUMENT_IMAGE_MAX_HEIGHT;
+      return { width: Math.max(20, Math.round(height * (natural.width / natural.height))), height };
+    }
+    return { width: Math.max(16, width), height: Math.max(16, height) };
+  }
+  return isInlineRow
+    ? { width: 88, height: 22 }
+    : { width: maxWidth, height: DOCUMENT_IMAGE_PLACEHOLDER_HEIGHT };
+}
+
+function DocumentSvgImage({
+  item,
+  containerWidth,
+  isInlineRow,
+  onPress,
+}: {
+  item: DocumentImageItem;
+  containerWidth: number;
+  isInlineRow: boolean;
+  onPress: () => void;
+}) {
+  const initialXml = decodeDataSvg(item.uri) ?? svgXmlCache.get(item.uri) ?? null;
+  const [xml, setXml] = useState<string | null>(initialXml);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    if (xml !== null) return;
+    let active = true;
+    const controller = new AbortController();
+    fetch(item.uri, {
+      signal: controller.signal,
+      headers: { Accept: "image/svg+xml,image/*;q=0.8,*/*;q=0.5" },
+    })
+      .then((res) => (res.ok ? res.text() : Promise.reject(new Error(`HTTP ${res.status}`))))
+      .then((text) => {
+        if (!active) return;
+        if (!text.includes("<svg")) {
+          setFailed(true);
+          return;
+        }
+        rememberSvgXml(item.uri, text);
+        setXml(text);
+      })
+      .catch(() => {
+        if (active) setFailed(true);
+      });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [item.uri, xml]);
+
+  if (failed) {
+    const label = item.alt || imageHostLabel(item.uri);
+    return (
+      <Pressable
+        accessibilityRole={item.linkUrl ? "link" : "button"}
+        accessibilityLabel={label}
+        onPress={item.linkUrl ? onPress : () => { setFailed(false); setXml(null); }}
+        className="rounded border border-border bg-surface px-2 py-0.5 active:opacity-60"
+      >
+        <Text numberOfLines={1} className="text-micro font-medium text-fg-muted">
+          {label}
+        </Text>
+      </Pressable>
+    );
+  }
+
+  if (!xml) {
+    const placeholder = computeFittedSize(item, null, containerWidth, isInlineRow);
+    return (
+      <View
+        className="rounded bg-surface"
+        style={{ width: placeholder.width, height: placeholder.height }}
+      />
+    );
+  }
+
+  const natural = parseSvgDimensions(xml);
+  const size = computeFittedSize(item, natural, containerWidth, isInlineRow);
+  return (
+    <Pressable
+      accessibilityRole={item.linkUrl ? "link" : "imagebutton"}
+      accessibilityLabel={item.alt || imageHostLabel(item.uri)}
+      onPress={onPress}
+      className="overflow-hidden rounded active:opacity-75"
+      style={{ width: size.width, height: size.height }}
+    >
+      <SvgXml xml={xml} width={size.width} height={size.height} />
+    </Pressable>
+  );
+}
+
+function DocumentRasterImage({
+  item,
+  containerWidth,
+  isInlineRow,
+  onPress,
+}: {
+  item: DocumentImageItem;
+  containerWidth: number;
+  isInlineRow: boolean;
+  onPress: () => void;
+}) {
   const { t } = useTranslation();
-  const [containerWidth, setContainerWidth] = useState(Math.max(160, windowWidth - 32));
   const [naturalSize, setNaturalSize] = useState<{ width: number; height: number } | null>(null);
   const [status, setStatus] = useState<"loading" | "loaded" | "error">("loading");
   const [attempt, setAttempt] = useState(0);
 
-  const height = naturalSize && naturalSize.width > 0 && naturalSize.height > 0
-    ? Math.min(DOCUMENT_IMAGE_MAX_HEIGHT, Math.max(64, Math.round(containerWidth * (naturalSize.height / naturalSize.width))))
-    : DOCUMENT_IMAGE_PLACEHOLDER_HEIGHT;
+  const size = computeFittedSize(item, naturalSize, containerWidth, isInlineRow);
 
   if (status === "error") {
-    const label = alt || imageHostLabel(uri) || t("imageViewer.failed");
+    const label = item.alt || imageHostLabel(item.uri) || t("imageViewer.failed");
     return (
-      <View className="my-2 flex-row items-center gap-2.5 rounded-md border border-border bg-surface px-3 py-2.5">
+      <View className="flex-row items-center gap-2.5 rounded-md border border-border bg-surface px-3 py-2.5">
         <AppIcon name="images" size={18} tone="muted" />
         <Text numberOfLines={2} className="flex-1 text-caption text-fg-muted">
           {label}
@@ -373,19 +527,15 @@ function DocumentImage({ uri, alt, onPress }: { uri: string; alt: string; onPres
 
   return (
     <Pressable
-      accessibilityRole="imagebutton"
-      accessibilityLabel={alt || imageHostLabel(uri) || t("imageViewer.loading")}
+      accessibilityRole={item.linkUrl ? "link" : "imagebutton"}
+      accessibilityLabel={item.alt || imageHostLabel(item.uri) || t("imageViewer.loading")}
       onPress={onPress}
-      onLayout={(event) => {
-        const nextWidth = Math.round(event.nativeEvent.layout.width);
-        if (nextWidth > 0 && nextWidth !== containerWidth) setContainerWidth(nextWidth);
-      }}
-      className={`my-2 w-full overflow-hidden rounded-md active:opacity-85 ${status === "loading" ? "bg-surface" : ""}`}
-      style={{ height, borderCurve: "continuous" }}
+      className={`overflow-hidden rounded-md active:opacity-85 ${status === "loading" ? "bg-surface" : ""}`}
+      style={{ width: size.width, height: size.height, borderCurve: "continuous" }}
     >
       <ContentImage
-        key={`${uri}#${attempt}`}
-        source={{ uri }}
+        key={`${item.uri}#${attempt}`}
+        source={{ uri: item.uri }}
         resizeMode="contain"
         className="h-full w-full"
         onLoad={(event) => {
@@ -403,6 +553,57 @@ function DocumentImage({ uri, alt, onPress }: { uri: string; alt: string; onPres
         </View>
       ) : null}
     </Pressable>
+  );
+}
+
+function DocumentImageGroup({
+  items,
+  align,
+  onOpenImage,
+  onOpenLink,
+}: {
+  items: readonly DocumentImageItem[];
+  align?: DocumentImageAlign;
+  onOpenImage: (uri: string) => void;
+  onOpenLink: (url: string) => void;
+}) {
+  const { width: windowWidth } = useWindowDimensions();
+  const [containerWidth, setContainerWidth] = useState(Math.max(160, windowWidth - 32));
+  const isInlineRow = items.length > 1 || items.every((item) => item.isSvg);
+  const justifyClass = align === "center" ? "justify-center" : align === "right" ? "justify-end" : "justify-start";
+
+  return (
+    <View
+      onLayout={(event) => {
+        const nextWidth = Math.round(event.nativeEvent.layout.width);
+        if (nextWidth > 0 && nextWidth !== containerWidth) setContainerWidth(nextWidth);
+      }}
+      className={`my-2 w-full flex-row flex-wrap items-center gap-1.5 ${justifyClass}`}
+    >
+      {items.map((item, idx) => {
+        const handlePress = () => {
+          if (item.linkUrl) onOpenLink(item.linkUrl);
+          else onOpenImage(item.uri);
+        };
+        return item.isSvg ? (
+          <DocumentSvgImage
+            key={`svg-${idx}-${item.uri}`}
+            item={item}
+            containerWidth={containerWidth}
+            isInlineRow={isInlineRow}
+            onPress={handlePress}
+          />
+        ) : (
+          <DocumentRasterImage
+            key={`img-${idx}-${item.uri}`}
+            item={item}
+            containerWidth={containerWidth}
+            isInlineRow={isInlineRow}
+            onPress={handlePress}
+          />
+        );
+      })}
+    </View>
   );
 }
 
@@ -431,12 +632,13 @@ export function MarkdownDocument({ markdown, spaceId, filePath }: { markdown: st
     <View className="min-w-0">
       {prepared.frontmatter ? <FrontmatterCard frontmatter={prepared.frontmatter} /> : null}
       {prepared.segments.map((segment, index) =>
-        segment.kind === "image" ? (
-          <DocumentImage
-            key={`img-${index}-${segment.uri}`}
-            uri={segment.uri}
-            alt={segment.alt}
-            onPress={() => openImage(segment.uri)}
+        segment.kind === "image-group" ? (
+          <DocumentImageGroup
+            key={`imgs-${index}`}
+            items={segment.items}
+            align={segment.align}
+            onOpenImage={openImage}
+            onOpenLink={(url) => { openLink(url); }}
           />
         ) : (
           <EnrichedMarkdownText
