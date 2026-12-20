@@ -1,7 +1,7 @@
 import { useRouter, useScrollToTop } from "expo-router";
 import { haptics } from "@/src/platform/haptics";
 import { useCallback, useState } from "react";
-import { Alert, Pressable, ScrollView, Text, View } from "react-native";
+import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useCurrentUser } from "@/src/auth/current-user";
 import { useAccountManager } from "@/src/auth/account-context";
 import { AccountSwitcherSheet, DevBadge } from "@/src/components/AccountSwitcherSheet";
@@ -141,15 +141,6 @@ export function SettingsHomeScreen() {
           <AppIcon name="chevron-right" size={16} tone="faint" />
         </Pressable>
       </View>
-      {botOnly ? null : <SettingsGroup>
-        <SettingsRow
-          icon="user"
-          title={t("accounts.switch")}
-          detail={accounts.length > 1 ? String(accounts.length) : undefined}
-          last
-          onPress={() => setAccountsOpen(true)}
-        />
-      </SettingsGroup>}
       <View testID="settings-list">
         {settingsMenu.map((group) => <SettingsGroup key={group.labelKey} label={t(group.labelKey)}>
           {group.items.map((item, index) => {
@@ -209,6 +200,16 @@ export function SettingsHomeScreen() {
       </SettingsGroup>}
       {/* The Cohub page around the App owns sign-in. */}
       {botOnly ? null : <SettingsGroup>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("accounts.switch")}
+          onPress={() => setAccountsOpen(true)}
+          className="min-h-13 flex-row items-center justify-center gap-1.5 bg-surface active:bg-surface-pressed"
+        >
+          <Text className="text-body font-semibold text-fg">{t("accounts.switch")}</Text>
+          {accounts.length > 1 ? <Text className="text-caption tabular-nums text-fg-muted">({accounts.length})</Text> : null}
+        </Pressable>
+        <View className="bg-border" style={{ height: StyleSheet.hairlineWidth }} />
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={t("common.signOut")}
