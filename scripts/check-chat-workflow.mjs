@@ -84,6 +84,7 @@ import { imageThumbnailUrl, modelFormat } from "../src/data/media.ts";
 import { createRelatedSessionStore, sentBy, sentFrom, sentSessions } from "../src/data/related-sessions.ts";
 import { fileImageUri, resolveSandboxImage, sandboxImageQuery } from "../src/data/sandbox-images.ts";
 import { COHUB_WEB_ORIGIN_SOURCE as MESSAGE_LINK_ORIGIN_SOURCE, messageMarkdownImages, resolveMessageLink, workspaceFilePath } from "../src/data/message-links.ts";
+import { parseMarkdownFrontmatter, prepareMarkdownDocument, resolveDocumentLink, resolveDocumentWorkspacePath } from "../src/data/markdown-document.ts";
 import { applyInboxChanged, applyInboxRead, hasInboxUnreadFor, INBOX_SUMMARY_KEY, inboxCopy, inboxListKey, inboxTarget, inboxUnreadLabel, isInboxChanged, markInboxRead, upsertInboxItems } from "../src/data/inbox.ts";
 import { applyComposerDisplayEdit, COHUB_WEB_ORIGIN_SOURCE, draftMentions, extractSpaceMentions, mentionDisplayText, detectSpaceMentionTrigger, findCohubLinks, restoreDraftMentions, insertSpaceMention, replaceCohubLinks, selectSpaceMentionSuggestions, textMatchScore } from "../src/data/space-mentions.ts";
 import { androidUpdateApkUrl, selectYaotaAndroidUpdate, validateAndroidUpdateAsset, verifyAndroidUpdateIntegrity } from "../src/data/update-assets.ts";
@@ -2308,10 +2309,15 @@ const bubbleScope = {
   Platform: { OS: "android" },
   EnrichedMarkdownText: "EnrichedMarkdownText",
   useOpenMessageLink: () => () => {},
+  useRouter: () => ({ push: () => {} }),
   useRevealedStreamText: (text) => text,
   useAppActions: () => ({ client: null }),
   useSandboxImageUrls: () => new Map(),
   messageMarkdownImages,
+  prepareMarkdownDocument,
+  setImageViewerPayload: () => {},
+  DOCUMENT_MD4C_FLAGS: { latexMath: true, admonitions: true, highlight: true },
+  FrontmatterCard: "FrontmatterCard",
   TEXT_FAMILY: undefined,
   NO_PATHS: [],
   BubbleContext: null,
@@ -2322,7 +2328,11 @@ const bubbleScope = {
 };
 const bubbleModule = new Function(...Object.keys(bubbleScope), ts.transpileModule(`${bubbleFunctions.join("\n")}\nreturn { MessageContent, MarkdownDocument, enrichedMarkdownStyle };`, { compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React } }).outputText)(...Object.values(bubbleScope));
 const bubbleRender = bubbleModule.MessageContent;
-assert.equal(bubbleModule.MarkdownDocument({ markdown: "- [ ] task", spaceId: "space" }).props.enableTaskListItemToggle, false, "a file preview cannot toggle tasks it would not save");
+const docTree = bubbleModule.MarkdownDocument({ markdown: "- [ ] task", spaceId: "space" });
+const docMarkdownNode = docTree.props.children.find((child) => child?.type === "EnrichedMarkdownText");
+assert.equal(docMarkdownNode?.props.enableTaskListItemToggle, false, "a file preview cannot toggle tasks it would not save");
+assert.equal(typeof docMarkdownNode?.props.onImagePress, "function", "tapping an image in a file preview opens the image viewer");
+assert.equal(docMarkdownNode?.props.markdownStyle.image.resizeMode, "contain", "document images preserve aspect ratio");
 const markdownTheme = { mode: "dark", colors: { text: "#f7f8fa", textMuted: "muted", textSecondary: "secondary", borderStrong: "border-strong", accentBorder: "accent-border", accent: "accent", border: "border", surfaceRaised: "raised", userBubbleCodeBackground: "user-code" } };
 const userInlineCode = bubbleModule.enrichedMarkdownStyle(markdownTheme, "#fff6f0", "user-link", true).code;
 assert.equal(userInlineCode.color, "#fff6f0", "inline code on a user bubble keeps the bubble foreground");
@@ -5588,6 +5598,76 @@ for (const notFile of ["#top", "//cdn.example/a.png", "www.example.com/a.png", "
   const linked = messageMarkdownImages("[![a](/workspace/x.png)](https://example.com) [![](/workspace/y.png) more](https://example.com/2)");
   assert.deepEqual(linked.images, ["x.png", "y.png"]);
   assert.equal(linked.markdown, "[a](https://example.com) [y.png more](https://example.com/2)", "an image inside a link's text becomes text, never a nested link or an image box");
+}
+
+// Markdown document preview: frontmatter, relative/workspace/HTML/reference images, and relative links.
+{
+  const fm = parseMarkdownFrontmatter("---\ntitle: \"Design Spec\"\ntags: [mobile, \"markdown\"]\nauthors:\n  - Alice\n  - Bob\n---\n\n# Heading\n");
+  assert.ok(fm);
+  assert.deepEqual(fm.entries, [
+    { key: "title", value: "Design Spec" },
+    { key: "tags", value: "mobile, markdown" },
+    { key: "authors", value: "Alice, Bob" },
+  ]);
+  assert.equal(fm.body, "# Heading\n");
+  assert.equal(parseMarkdownFrontmatter("# No frontmatter\n---\n"), null);
+
+  assert.equal(resolveDocumentWorkspacePath("./img.png", "docs/guide.md"), "docs/img.png");
+  assert.equal(resolveDocumentWorkspacePath("../assets/hero%201.png?v=2#top", "docs/sub/guide.md"), "docs/assets/hero 1.png");
+  assert.equal(resolveDocumentWorkspacePath("/workspace/out/shot.jpg", "docs/guide.md"), "out/shot.jpg");
+  assert.equal(resolveDocumentWorkspacePath("../../outside.png", "docs/guide.md"), null, "traversal past workspace root is rejected");
+  assert.deepEqual(resolveDocumentLink("./other.md#sec", "docs/guide.md"), { kind: "file", path: "docs/other.md" });
+  assert.deepEqual(resolveDocumentLink("../src/app.ts:42:5", "docs/guide.md"), { kind: "file", path: "src/app.ts" });
+  assert.deepEqual(resolveDocumentLink("https://example.com/docs", "docs/guide.md"), { kind: "external", url: "https://example.com/docs" });
+  assert.equal(resolveDocumentLink("#section", "docs/guide.md"), null);
+
+  const doc = [
+    "---",
+    "title: Demo",
+    "---",
+    "",
+    "![Remote](https://cdn.example/remote.png)",
+    "",
+    "![Local](./diagram.png)",
+    "",
+    "<p align=\"center\"><img src=\"../assets/shot.jpg\" alt=\"Screen\" width=\"400\" /></p>",
+    "",
+    "![Ref][logo]",
+    "",
+    "```md",
+    "![Ignored](./in-code.png)",
+    "<img src=\"./also-ignored.png\" />",
+    "```",
+    "",
+    "`<img src=\"./inline-code.png\" />`",
+    "",
+    "[logo]: ./logo.webp",
+  ].join("\n");
+
+  const initial = prepareMarkdownDocument(doc, { basePath: "docs/guide.md" });
+  assert.equal(initial.frontmatter?.entries[0]?.value, "Demo");
+  assert.deepEqual(initial.workspaceImagePaths, ["docs/diagram.png", "assets/shot.jpg", "docs/logo.webp"]);
+  assert.deepEqual(initial.imageUrls, ["https://cdn.example/remote.png"]);
+  assert.ok(initial.markdown.includes("[Local](</workspace/docs/diagram.png>)"), "unresolved local image falls back to a link");
+  assert.ok(initial.markdown.includes("[Screen](</workspace/assets/shot.jpg>)"), "HTML img normalizes and falls back before resolution");
+  assert.ok(initial.markdown.includes("![Ignored](./in-code.png)"), "fenced code blocks stay verbatim");
+  assert.ok(initial.markdown.includes("`<img src=\"./inline-code.png\" />`"), "inline code spans stay verbatim");
+
+  const resolvedImages = new Map([
+    ["docs/diagram.png", "https://signed.example/diagram.png?sig=1(2)"],
+    ["assets/shot.jpg", "data:image/jpeg;base64,AAAA"],
+    ["docs/logo.webp", "https://signed.example/logo.webp"],
+  ]);
+  const resolved = prepareMarkdownDocument(doc, { basePath: "docs/guide.md", resolvedImages });
+  assert.ok(resolved.markdown.includes("![Local](<https://signed.example/diagram.png?sig=1(2)>)"), "resolved local image substitutes in place");
+  assert.ok(resolved.markdown.includes("![Screen](<data:image/jpeg;base64,AAAA>)"), "resolved HTML img renders as inline Markdown image");
+  assert.ok(resolved.markdown.includes("[logo]: <https://signed.example/logo.webp>"), "resolved reference image definition updates in place");
+  assert.deepEqual(resolved.imageUrls, [
+    "https://cdn.example/remote.png",
+    "https://signed.example/diagram.png?sig=1(2)",
+    "data:image/jpeg;base64,AAAA",
+    "https://signed.example/logo.webp",
+  ]);
 }
 
 // Permanent sandbox images are read once; temporary Runtime links refresh before expiry.

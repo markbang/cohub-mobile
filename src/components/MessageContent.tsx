@@ -15,7 +15,9 @@ import { diffRuns, summarizeToolCall, toolInputDetails, type LineDelta, type Too
 import { compactionFromMessage, compactionStats, type CompactionInfo } from "@/src/data/compaction";
 import { isWebLink, openWebLink } from "@/src/platform/browser";
 import { messageMarkdownImages, resolveMessageLink } from "@/src/data/message-links";
+import { prepareMarkdownDocument, resolveDocumentLink, type ParsedMarkdownFrontmatter } from "@/src/data/markdown-document";
 import { useAppActions } from "@/src/data/context";
+import { useToast } from "@/src/components/Toast";
 import { useSandboxImageUrls } from "@/src/data/use-message-images";
 import type { StreamView } from "@/src/data/types";
 import { formatThinkingLevel, requestedThinkingLevel } from "@/src/model-catalog";
@@ -49,11 +51,12 @@ export const BubbleContext = createContext<{ onUser: boolean; spaceId: string | 
 /**
  * Resolves a message URL into an in-app route or system browser. Sandbox file
  * paths need the owning Space; when it is unknown the path falls through as text.
+ * Passing `basePath` also resolves workspace-relative file links against that file.
  */
-export function useOpenMessageLink(spaceId: string | null) {
+export function useOpenMessageLink(spaceId: string | null, basePath?: string | null) {
   const router = useRouter();
   return (url: string) => {
-    const target = resolveMessageLink(url);
+    const target = basePath !== undefined ? resolveDocumentLink(url, basePath) : resolveMessageLink(url);
     if (!target) return false;
     if (target.kind === "external") {
       void (isWebLink(target.url) ? openWebLink(target.url) : Linking.openURL(target.url)).catch(() => undefined);
@@ -74,7 +77,7 @@ export function useOpenMessageLink(spaceId: string | null) {
 }
 
 // design-system-begin: react-native-enriched-markdown is a native renderer that takes JS style objects, so it reads tokens through the theme.
-export function enrichedMarkdownStyle(theme: AppTheme, color: string, linkColor = theme.colors.accent, onUserBubble = false, onSurface = false): MarkdownStyle {
+export function enrichedMarkdownStyle(theme: AppTheme, color: string, linkColor = theme.colors.accent, onUserBubble = false, onSurface = false, document = false): MarkdownStyle {
   // Android names the Inter family and each block's weight picks its face; iOS keeps the system font.
   const family = TEXT_FAMILY ? { fontFamily: TEXT_FAMILY } : null;
   const body = { fontSize: typography.chatBody.fontSize, lineHeight: typography.chatBody.lineHeight, color, ...family };
@@ -207,7 +210,9 @@ export function enrichedMarkdownStyle(theme: AppTheme, color: string, linkColor 
       backgroundColor: onUserBubble ? theme.colors.userBubbleCodeBackground : colorWithOpacity(theme.colors.text, dark ? 0.1 : 0.07),
       borderColor: "transparent",
     },
-    image: { borderRadius: 12, marginBottom: gap },
+    image: document
+      ? { maxHeight: 420, resizeMode: "contain", borderRadius: 12, marginBottom: gap }
+      : { borderRadius: 12, marginBottom: gap },
     highlight: { color, backgroundColor: onUserBubble ? colorWithOpacity(color, 0.2) : theme.colors.warningSoft },
     spoiler: { color: onUserBubble ? color : theme.colors.textMuted },
     math: { color, backgroundColor: "transparent", fontSize: scaleFontSize(body.fontSize + 1), padding: 0, marginBottom: gap },
@@ -249,20 +254,114 @@ function TextBlock({ value, muted = false, color, linkColor, streaming = false, 
   </View>;
 }
 
+const DOCUMENT_MD4C_FLAGS = {
+  latexMath: true,
+  admonitions: true,
+  highlight: true,
+} as const;
+
+const FRONTMATTER_COLLAPSED_LIMIT = 6;
+
+function FrontmatterCard({ frontmatter }: { frontmatter: ParsedMarkdownFrontmatter }) {
+  const { t } = useTranslation();
+  const showToast = useToast();
+  const [expanded, setExpanded] = useState(false);
+  const visibleEntries = expanded ? frontmatter.entries : frontmatter.entries.slice(0, FRONTMATTER_COLLAPSED_LIMIT);
+  const hiddenCount = Math.max(frontmatter.entries.length - visibleEntries.length, 0);
+
+  const copyRaw = () => {
+    if (!frontmatter.raw) return;
+    void Clipboard.setStringAsync(frontmatter.raw)
+      .then(() => showToast({ title: t("file.frontmatter.copied"), tone: "success" }))
+      .catch(() => undefined);
+  };
+
+  return (
+    <View className="mb-4 rounded-md border border-border bg-surface px-3 py-2.5">
+      <View className="flex-row items-center justify-between gap-2 pb-1.5 border-b border-border">
+        <Text className="text-micro font-semibold text-fg-muted uppercase tracking-wider">
+          {t("file.frontmatter.title")}
+        </Text>
+        <View className="flex-row items-center gap-1">
+          {frontmatter.entries.length > FRONTMATTER_COLLAPSED_LIMIT ? (
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => setExpanded((prev) => !prev)}
+              className="min-h-7 flex-row items-center gap-1 rounded px-1.5 active:opacity-60"
+            >
+              <Text className="text-micro font-medium text-fg-muted">
+                {expanded ? t("file.frontmatter.less") : t("file.frontmatter.more", { count: hiddenCount })}
+              </Text>
+              <AppIcon name={expanded ? "chevron-up" : "chevron-down"} size={12} tone="muted" />
+            </Pressable>
+          ) : null}
+          {frontmatter.raw ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("file.frontmatter.copy")}
+              onPress={copyRaw}
+              className="min-h-7 min-w-7 items-center justify-center rounded active:opacity-60"
+            >
+              <AppIcon name="copy" size={14} tone="muted" />
+            </Pressable>
+          ) : null}
+        </View>
+      </View>
+      {visibleEntries.length > 0 ? (
+        <View className="mt-1.5 gap-1">
+          {visibleEntries.map((entry, index) => (
+            <View key={`${entry.key}-${index}`} className="flex-row items-baseline gap-2">
+              <Text numberOfLines={1} className="w-28 text-caption font-mono text-fg-muted">
+                {entry.key}
+              </Text>
+              <Text selectable className="flex-1 text-caption text-fg">
+                {entry.value}
+              </Text>
+            </View>
+          ))}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
 /** A Markdown file as a document. The native renderer lays it out once, so scrolling does not re-measure per-token Text nodes. */
-export function MarkdownDocument({ markdown, spaceId }: { markdown: string; spaceId: string }) {
+export function MarkdownDocument({ markdown, spaceId, filePath }: { markdown: string; spaceId: string; filePath?: string | null }) {
   const theme = useAppTheme();
-  const openLink = useOpenMessageLink(spaceId);
-  const markdownStyle = useMemo(() => enrichedMarkdownStyle(theme, theme.colors.text), [theme]);
-  return <EnrichedMarkdownText
-    markdown={markdown}
-    markdownStyle={markdownStyle}
-    selectable
-    flavor="github"
-    // A preview toggle would change the rendered checkbox without writing the file.
-    enableTaskListItemToggle={false}
-    onLinkPress={(event) => { openLink(event.url); }}
-  />;
+  const router = useRouter();
+  const { client } = useAppActions();
+  const openLink = useOpenMessageLink(spaceId, filePath ?? null);
+  const markdownStyle = useMemo(() => enrichedMarkdownStyle(theme, theme.colors.text, theme.colors.accent, false, false, true), [theme]);
+  const initial = useMemo(() => prepareMarkdownDocument(markdown, { basePath: filePath }), [filePath, markdown]);
+  const resolvedImages = useSandboxImageUrls(client, spaceId, initial.workspaceImagePaths);
+  const prepared = useMemo(
+    () => (resolvedImages.size > 0 ? prepareMarkdownDocument(markdown, { basePath: filePath, resolvedImages }) : initial),
+    [filePath, initial, markdown, resolvedImages],
+  );
+  const openImage = (url: string) => {
+    const trimmed = url.trim();
+    if (!trimmed) return;
+    const uris = prepared.imageUrls.includes(trimmed) ? prepared.imageUrls : [trimmed];
+    const index = Math.max(0, uris.indexOf(trimmed));
+    setImageViewerPayload({ uris, index });
+    router.push("/image-viewer");
+  };
+  return (
+    <View className="min-w-0">
+      {prepared.frontmatter ? <FrontmatterCard frontmatter={prepared.frontmatter} /> : null}
+      <EnrichedMarkdownText
+        markdown={prepared.markdown}
+        markdownStyle={markdownStyle}
+        selectable
+        flavor="github"
+        md4cFlags={DOCUMENT_MD4C_FLAGS}
+        // A preview toggle would change the rendered checkbox without writing the file.
+        enableTaskListItemToggle={false}
+        onLinkPress={(event) => { openLink(event.url); }}
+        onImagePress={(event) => { openImage(event.url); }}
+      />
+    </View>
+  );
 }
 
 export function imageUri(block: Extract<ContentBlock, { type: "image" }>) {

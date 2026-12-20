@@ -287,7 +287,7 @@ export default function FileScreen() {
               </View>
             ) : null}
             {markdownPreview !== null ? (
-              <MarkdownDocument markdown={markdownPreview} spaceId={spaceId} />
+              <MarkdownDocument markdown={markdownPreview} spaceId={spaceId} filePath={path} />
             ) : (
               <CodeBlock code={inlineContent ?? ""} language={language} showLineNumbers />
             )}
