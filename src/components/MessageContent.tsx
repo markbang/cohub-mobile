@@ -325,6 +325,87 @@ function FrontmatterCard({ frontmatter }: { frontmatter: ParsedMarkdownFrontmatt
   );
 }
 
+const DOCUMENT_IMAGE_MAX_HEIGHT = 420;
+const DOCUMENT_IMAGE_PLACEHOLDER_HEIGHT = 180;
+
+function imageHostLabel(uri: string) {
+  try {
+    return new URL(uri).hostname;
+  } catch {
+    return "";
+  }
+}
+
+function DocumentImage({ uri, alt, onPress }: { uri: string; alt: string; onPress: () => void }) {
+  const { width: windowWidth } = useWindowDimensions();
+  const { t } = useTranslation();
+  const [containerWidth, setContainerWidth] = useState(Math.max(160, windowWidth - 32));
+  const [naturalSize, setNaturalSize] = useState<{ width: number; height: number } | null>(null);
+  const [status, setStatus] = useState<"loading" | "loaded" | "error">("loading");
+  const [attempt, setAttempt] = useState(0);
+
+  const height = naturalSize && naturalSize.width > 0 && naturalSize.height > 0
+    ? Math.min(DOCUMENT_IMAGE_MAX_HEIGHT, Math.max(64, Math.round(containerWidth * (naturalSize.height / naturalSize.width))))
+    : DOCUMENT_IMAGE_PLACEHOLDER_HEIGHT;
+
+  if (status === "error") {
+    const label = alt || imageHostLabel(uri) || t("imageViewer.failed");
+    return (
+      <View className="my-2 flex-row items-center gap-2.5 rounded-md border border-border bg-surface px-3 py-2.5">
+        <AppIcon name="images" size={18} tone="muted" />
+        <Text numberOfLines={2} className="flex-1 text-caption text-fg-muted">
+          {label}
+        </Text>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("common.retry")}
+          onPress={() => {
+            setStatus("loading");
+            setAttempt((n) => n + 1);
+          }}
+          className="min-h-8 justify-center px-2 active:opacity-60"
+        >
+          <Text className="text-caption font-semibold text-accent">{t("common.retry")}</Text>
+        </Pressable>
+      </View>
+    );
+  }
+
+  return (
+    <Pressable
+      accessibilityRole="imagebutton"
+      accessibilityLabel={alt || imageHostLabel(uri) || t("imageViewer.loading")}
+      onPress={onPress}
+      onLayout={(event) => {
+        const nextWidth = Math.round(event.nativeEvent.layout.width);
+        if (nextWidth > 0 && nextWidth !== containerWidth) setContainerWidth(nextWidth);
+      }}
+      className={`my-2 w-full overflow-hidden rounded-md active:opacity-85 ${status === "loading" ? "bg-surface" : ""}`}
+      style={{ height, borderCurve: "continuous" }}
+    >
+      <ContentImage
+        key={`${uri}#${attempt}`}
+        source={{ uri }}
+        resizeMode="contain"
+        className="h-full w-full"
+        onLoad={(event) => {
+          const source = event.nativeEvent?.source;
+          if (source && source.width > 0 && source.height > 0) {
+            setNaturalSize({ width: source.width, height: source.height });
+          }
+          setStatus("loaded");
+        }}
+        onError={() => setStatus("error")}
+      />
+      {status === "loading" ? (
+        <View pointerEvents="none" className="absolute inset-0 items-center justify-center">
+          <Loader accessibilityLabel={t("imageViewer.loading")} />
+        </View>
+      ) : null}
+    </Pressable>
+  );
+}
+
 /** A Markdown file as a document. The native renderer lays it out once, so scrolling does not re-measure per-token Text nodes. */
 export function MarkdownDocument({ markdown, spaceId, filePath }: { markdown: string; spaceId: string; filePath?: string | null }) {
   const theme = useAppTheme();
@@ -349,17 +430,29 @@ export function MarkdownDocument({ markdown, spaceId, filePath }: { markdown: st
   return (
     <View className="min-w-0">
       {prepared.frontmatter ? <FrontmatterCard frontmatter={prepared.frontmatter} /> : null}
-      <EnrichedMarkdownText
-        markdown={prepared.markdown}
-        markdownStyle={markdownStyle}
-        selectable
-        flavor="github"
-        md4cFlags={DOCUMENT_MD4C_FLAGS}
-        // A preview toggle would change the rendered checkbox without writing the file.
-        enableTaskListItemToggle={false}
-        onLinkPress={(event) => { openLink(event.url); }}
-        onImagePress={(event) => { openImage(event.url); }}
-      />
+      {prepared.segments.map((segment, index) =>
+        segment.kind === "image" ? (
+          <DocumentImage
+            key={`img-${index}-${segment.uri}`}
+            uri={segment.uri}
+            alt={segment.alt}
+            onPress={() => openImage(segment.uri)}
+          />
+        ) : (
+          <EnrichedMarkdownText
+            key={`md-${index}`}
+            markdown={segment.markdown}
+            markdownStyle={markdownStyle}
+            selectable
+            flavor="github"
+            md4cFlags={DOCUMENT_MD4C_FLAGS}
+            // A preview toggle would change the rendered checkbox without writing the file.
+            enableTaskListItemToggle={false}
+            onLinkPress={(event) => { openLink(event.url); }}
+            onImagePress={(event) => { openImage(event.url); }}
+          />
+        ),
+      )}
     </View>
   );
 }

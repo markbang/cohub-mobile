@@ -11,10 +11,13 @@ const FRONTMATTER_OPEN = /^---[ \t]*(?:\r?\n|$)/;
 const FRONTMATTER_CLOSE = /^(?:---|\.\.\.)[ \t]*$/;
 const FRONTMATTER_KEY_VALUE = /^([A-Za-z0-9_.-]+):(?:\s*(.*))?$/;
 const FRONTMATTER_ARRAY_ITEM = /^\s*-\s+(.*)$/;
-const REFERENCE_DEF = /^( {0,3}\[[^\]]+\]:[ \t]*)(<[^>\r\n]*>|[^\s]+)(.*)$/;
+const REFERENCE_DEF = /^( {0,3}\[([^\]]+)\]:[ \t]*)(<[^>\r\n]*>|[^\s]+)(.*)$/;
 const HTML_IMG_TAG = /<img\b([^>]*?)\/?>/gi;
+const HTML_ANCHOR_IMG = /<a\b([^>]*?)>\s*(<img\b[^>]*?\/?>)\s*<\/a>/gi;
 const HTML_ATTR = /\b([a-zA-Z_:][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
-const HTML_IMG_WRAPPER_LINE = /^\s*(?:<(?:p|div|center|figure)\b[^>]*>\s*)+((?:<img\b[^>]*?\/?>\s*)+)(?:<\/(?:p|div|center|figure)>\s*)+\s*$/i;
+const HTML_WRAPPER_TAG = /^\s*<\/?(?:p|div|center|figure|picture|source|figcaption)\b[^>]*>\s*$/i;
+const HTML_IMG_WRAPPER_LINE = /^\s*(?:<(?:p|div|center|figure|picture)\b[^>]*>\s*)+((?:(?:<a\b[^>]*>\s*)?<img\b[^>]*?\/?>(?:\s*<\/a>)?\s*)+)(?:<\/(?:p|div|center|figure|picture)>\s*)+\s*$/i;
+const STANDALONE_REF_IMAGE = /^!\[([^\]]*)\](?:\[([^\]]*)\])?$/;
 
 export type MarkdownFrontmatterEntry = {
   key: string;
@@ -26,6 +29,10 @@ export type ParsedMarkdownFrontmatter = {
   body: string;
   entries: MarkdownFrontmatterEntry[];
 };
+
+export type MarkdownDocumentSegment =
+  | { kind: "markdown"; markdown: string }
+  | { kind: "image"; uri: string; alt: string; linkUrl?: string };
 
 function unquoteScalar(value: string) {
   const trimmed = value.trim();
@@ -218,6 +225,10 @@ function escapeLinkLabel(text: string) {
   return text.replace(/[[\]\\`]/g, "\\$&");
 }
 
+function normalizeRefLabel(label: string) {
+  return label.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
 function decodeHtmlEntities(value: string) {
   return value
     .replace(/&quot;/gi, "\"")
@@ -227,7 +238,7 @@ function decodeHtmlEntities(value: string) {
     .replace(/&amp;/gi, "&");
 }
 
-function htmlImgToMarkdown(attrsRaw: string): string | null {
+function parseHtmlAttrs(attrsRaw: string): Record<string, string> {
   const attrs: Record<string, string> = {};
   HTML_ATTR.lastIndex = 0;
   let match: RegExpExecArray | null;
@@ -236,40 +247,73 @@ function htmlImgToMarkdown(attrsRaw: string): string | null {
     const val = match[2] ?? match[3] ?? match[4] ?? "";
     attrs[key] = decodeHtmlEntities(val);
   }
+  return attrs;
+}
+
+function htmlImgToMarkdown(attrsRaw: string): string | null {
+  const attrs = parseHtmlAttrs(attrsRaw);
   const src = attrs.src?.trim();
   if (!src) return null;
-  const alt = (attrs.alt ?? "").replace(/[\r\n]+/g, " ").replace(/[\[\]]/g, "\\$&");
+  const alt = (attrs.alt ?? "").replace(/[\r\n]+/g, " ").replace(/[[\]]/g, "\\$&");
   const title = attrs.title ? ` "${attrs.title.replace(/"/g, "\\\"")}"` : "";
   return `![${alt}](${escapeAngleDestination(src)}${title})`;
 }
 
-/** Converts raw HTML `<img>` tags (outside inline code) to standard Markdown image syntax. */
+/** Converts raw HTML `<img>` tags (including multi-line wrappers and `<a href><img/></a>`) to Markdown. */
 function normalizeHtmlImagesInParagraph(text: string): string {
   if (!/<img\b/i.test(text)) return text;
-  // Unwrap single-line `<p align="center"><img .../></p>` blocks so md4c doesn't treat the line as an HTML block.
-  const unwrapped = text
-    .split("\n")
-    .map((line) => {
-      const m = HTML_IMG_WRAPPER_LINE.exec(line);
-      return m ? m[1]!.trim() : line;
-    })
-    .join("\n");
+
+  // Collapse multi-line `<img\n  src="..."\n/>` into a single line so line-based processing works.
+  const collapsed = text.replace(/<img\b[^>]*?\/?>/gi, (tag) => tag.replace(/\s*\r?\n\s*/g, " "));
+
+  const lines = collapsed.split("\n");
+  const cleanedLines: string[] = [];
+  for (const line of lines) {
+    // Drop pure HTML container wrapper lines (`<p align="center">`, `</p>`, `<figure>`, etc.)
+    // surrounding images, otherwise md4c parses the whole block as MD_BLOCK_HTML and drops it.
+    if (HTML_WRAPPER_TAG.test(line)) continue;
+    const wrapped = HTML_IMG_WRAPPER_LINE.exec(line);
+    cleanedLines.push(wrapped ? wrapped[1]!.trim() : line);
+  }
+  const unwrapped = cleanedLines.join("\n");
 
   const code = codeRanges(unwrapped);
-  let out = "";
+  const inCode = (pos: number) => code.some(([cStart, cEnd]) => pos >= cStart && pos < cEnd);
+
+  // First replace `<a href="..."><img .../></a>` with `[![alt](<src>)](<href>)`.
+  let linked = "";
   let copied = 0;
-  HTML_IMG_TAG.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = HTML_IMG_TAG.exec(unwrapped)) !== null) {
-    const start = match.index;
-    const end = start + match[0].length;
-    if (code.some(([cStart, cEnd]) => start >= cStart && start < cEnd)) continue;
-    const replacement = htmlImgToMarkdown(match[1] ?? "");
-    if (!replacement) continue;
-    out += unwrapped.slice(copied, start) + replacement;
+  HTML_ANCHOR_IMG.lastIndex = 0;
+  let aMatch: RegExpExecArray | null;
+  while ((aMatch = HTML_ANCHOR_IMG.exec(unwrapped)) !== null) {
+    const start = aMatch.index;
+    const end = start + aMatch[0].length;
+    if (inCode(start)) continue;
+    const href = parseHtmlAttrs(aMatch[1] ?? "").href?.trim();
+    const imgMatch = /<img\b([^>]*?)\/?>/i.exec(aMatch[2] ?? "");
+    const imgMd = imgMatch ? htmlImgToMarkdown(imgMatch[1] ?? "") : null;
+    if (!imgMd) continue;
+    linked += unwrapped.slice(copied, start) + (href ? `[${imgMd}](${escapeAngleDestination(href)})` : imgMd);
     copied = end;
   }
-  return copied === 0 ? unwrapped : out + unwrapped.slice(copied);
+  const afterAnchors = copied === 0 ? unwrapped : linked + unwrapped.slice(copied);
+
+  // Then replace remaining standalone/inline `<img .../>` tags.
+  const code2 = codeRanges(afterAnchors);
+  let out = "";
+  let copied2 = 0;
+  HTML_IMG_TAG.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = HTML_IMG_TAG.exec(afterAnchors)) !== null) {
+    const start = match.index;
+    const end = start + match[0].length;
+    if (code2.some(([cStart, cEnd]) => start >= cStart && start < cEnd)) continue;
+    const replacement = htmlImgToMarkdown(match[1] ?? "");
+    if (!replacement) continue;
+    out += afterAnchors.slice(copied2, start) + replacement;
+    copied2 = end;
+  }
+  return copied2 === 0 ? afterAnchors : out + afterAnchors.slice(copied2);
 }
 
 /** End of an inline link destination starting at `from` (CommonMark: `<…>`, or balanced parentheses), or -1. */
@@ -376,6 +420,7 @@ type RewriteContext = {
   resolvedImages?: ReadonlyMap<string, string>;
   workspaceImagePaths: string[];
   imageUrls: string[];
+  refDefs: Map<string, string>;
 };
 
 function recordWorkspaceImage(ctx: RewriteContext, path: string) {
@@ -384,6 +429,78 @@ function recordWorkspaceImage(ctx: RewriteContext, path: string) {
 
 function recordImageUrl(ctx: RewriteContext, url: string) {
   if (!ctx.imageUrls.includes(url)) ctx.imageUrls.push(url);
+}
+
+function unescapeDestination(rawDest: string) {
+  return (rawDest.startsWith("<") ? rawDest.slice(1, -1) : rawDest).replace(ESCAPED_PUNCTUATION, "$1").trim();
+}
+
+/** Parses a standalone inline image (`![alt](dest)`) or linked image (`[![alt](dest)](href)`). */
+function parseStandaloneInlineImage(line: string): { alt: string; dest: string; linkUrl?: string } | null {
+  const trimmed = line.trim();
+  if (!trimmed) return null;
+
+  // Linked image: `[![alt](dest)](href)`
+  if (trimmed.startsWith("[![")) {
+    let depth = 0;
+    let closeOuter = -1;
+    for (let i = 1; i < trimmed.length; i += 1) {
+      if (escaped(trimmed, i)) continue;
+      if (trimmed[i] === "[") depth += 1;
+      else if (trimmed[i] === "]") {
+        if (depth === 0) {
+          closeOuter = i;
+          break;
+        }
+        depth -= 1;
+      }
+    }
+    if (closeOuter > 1 && trimmed[closeOuter + 1] === "(") {
+      const outerTarget = inlineTarget(trimmed, closeOuter + 1);
+      if (outerTarget && outerTarget.close === trimmed.length - 1) {
+        const inner = parseStandaloneInlineImage(trimmed.slice(1, closeOuter));
+        if (inner && !inner.linkUrl) {
+          return {
+            ...inner,
+            linkUrl: unescapeDestination(trimmed.slice(outerTarget.start, outerTarget.end)),
+          };
+        }
+      }
+    }
+  }
+
+  // Plain image: `![alt](dest "title")`
+  if (!trimmed.startsWith("![")) return null;
+  let depth = 0;
+  let closeAlt = -1;
+  for (let i = 2; i < trimmed.length; i += 1) {
+    if (escaped(trimmed, i)) continue;
+    if (trimmed[i] === "[") depth += 1;
+    else if (trimmed[i] === "]") {
+      if (depth === 0) {
+        closeAlt = i;
+        break;
+      }
+      depth -= 1;
+    }
+  }
+  if (closeAlt < 0 || trimmed[closeAlt + 1] !== "(") return null;
+  const target = inlineTarget(trimmed, closeAlt + 1);
+  if (!target || target.close !== trimmed.length - 1) return null;
+  const alt = trimmed.slice(2, closeAlt).replace(ESCAPED_PUNCTUATION, "$1").trim();
+  const dest = unescapeDestination(trimmed.slice(target.start, target.end));
+  return dest ? { alt, dest } : null;
+}
+
+/** Parses a standalone reference image (`![alt][id]` or `![alt][]` or `![alt]`) against `refDefs`. */
+function parseStandaloneRefImage(line: string, refDefs: ReadonlyMap<string, string>): { alt: string; dest: string; linkUrl?: string } | null {
+  const trimmed = line.trim();
+  const match = STANDALONE_REF_IMAGE.exec(trimmed);
+  if (!match) return null;
+  const alt = (match[1] ?? "").replace(ESCAPED_PUNCTUATION, "$1").trim();
+  const rawRef = match[2] || match[1] || "";
+  const dest = refDefs.get(normalizeRefLabel(rawRef));
+  return dest ? { alt, dest } : null;
 }
 
 function rewriteDocumentParagraph(rawText: string, ctx: RewriteContext, asText = false): string {
@@ -428,9 +545,7 @@ function rewriteDocumentParagraph(rawText: string, ctx: RewriteContext, asText =
       continue;
     }
 
-    const rawDest = text.slice(target.start, target.end);
-    const unescaped = (rawDest.startsWith("<") ? rawDest.slice(1, -1) : rawDest).replace(ESCAPED_PUNCTUATION, "$1").trim();
-
+    const unescaped = unescapeDestination(text.slice(target.start, target.end));
     if (isRenderableImageUrl(unescaped)) {
       recordImageUrl(ctx, unescaped);
       continue;
@@ -470,22 +585,47 @@ function rewriteDocumentParagraph(rawText: string, ctx: RewriteContext, asText =
   return out + text.slice(copied);
 }
 
+/** Collects `[ref]: destination` definitions outside fenced code blocks so reference images can resolve. */
+function collectReferenceDefinitions(lines: readonly string[]): Map<string, string> {
+  const defs = new Map<string, string>();
+  let fence: string | null = null;
+  for (const line of lines) {
+    const [, marker, rest = ""] = FENCE.exec(line) ?? [];
+    if (fence !== null) {
+      if (marker && marker[0] === fence[0] && marker.length >= fence.length && !rest.trim()) fence = null;
+      continue;
+    }
+    if (marker && !(marker[0] === "`" && rest.includes("`"))) {
+      fence = marker;
+      continue;
+    }
+    const refMatch = REFERENCE_DEF.exec(line);
+    if (!refMatch) continue;
+    const key = normalizeRefLabel(refMatch[2]!);
+    if (!defs.has(key)) defs.set(key, unescapeDestination(refMatch[3]!));
+  }
+  return defs;
+}
+
 export type PreparedMarkdownDocument = {
   frontmatter: ParsedMarkdownFrontmatter | null;
   markdown: string;
+  /** Interleaved Markdown and standalone block image segments so images render via React Native `<Image>`. */
+  segments: MarkdownDocumentSegment[];
   /** Workspace-relative raster image paths referenced in the document (in order, deduplicated). */
   workspaceImagePaths: string[];
-  /** All renderable image URLs currently present in the prepared Markdown (in order, deduplicated). */
+  /** All renderable image URLs currently present in the prepared document (in order, deduplicated). */
   imageUrls: string[];
 };
 
 /**
  * Prepares a `.md` file for native preview:
  * - Extracts YAML frontmatter so it renders as metadata rather than a Setext heading.
- * - Normalizes HTML `<img>` tags into Markdown image syntax.
- * - Resolves workspace-relative and `/workspace/...` image paths (both inline and reference-style)
- *   into `workspaceImagePaths`, substituting resolved URLs in-place so images render where they
- *   appear in the document.
+ * - Normalizes single- and multi-line HTML `<img>` tags into Markdown image syntax.
+ * - Resolves workspace-relative and `/workspace/...` image paths (inline and reference-style)
+ *   into `workspaceImagePaths`, substituting resolved URLs in-place.
+ * - Splits standalone block images into `segments` so React Native's `<Image>` renders them
+ *   reliably on both iOS and Android (bypassing `ENRMImageAttachment`'s zero-width redraw bug).
  */
 export function prepareMarkdownDocument(
   source: string,
@@ -493,18 +633,62 @@ export function prepareMarkdownDocument(
 ): PreparedMarkdownDocument {
   const frontmatter = parseMarkdownFrontmatter(source);
   const body = frontmatter ? frontmatter.body : source;
+  const lines = body.split(/\r?\n/);
   const ctx: RewriteContext = {
     basePath: options.basePath ?? null,
     resolvedImages: options.resolvedImages,
     workspaceImagePaths: [],
     imageUrls: [],
+    refDefs: collectReferenceDefinitions(lines),
   };
 
   const out: string[] = [];
+  const rawSegments: MarkdownDocumentSegment[] = [];
+  const refDefLines: string[] = [];
+  let markdownChunk: string[] = [];
+  const flushMarkdownChunk = () => {
+    const joined = markdownChunk.join("\n").trim();
+    if (joined) rawSegments.push({ kind: "markdown", markdown: joined });
+    markdownChunk = [];
+  };
+
   let paragraph: string[] = [];
-  const flush = () => {
-    if (paragraph.length) out.push(rewriteDocumentParagraph(paragraph.join("\n"), ctx));
+  const flushParagraph = () => {
+    if (!paragraph.length) return;
+    const rewritten = rewriteDocumentParagraph(paragraph.join("\n"), ctx);
     paragraph = [];
+    out.push(rewritten);
+
+    for (const partLine of rewritten.split("\n")) {
+      // Only promote top-level standalone images (not indented list/blockquote content).
+      if (!partLine.trimStart().startsWith(">") && !LIST_ITEM.test(partLine)) {
+        const parsed = parseStandaloneInlineImage(partLine) ?? parseStandaloneRefImage(partLine, ctx.refDefs);
+        if (parsed) {
+          let resolvedUri: string | null = null;
+          if (isRenderableImageUrl(parsed.dest)) {
+            resolvedUri = parsed.dest;
+          } else {
+            const wsPath = resolveDocumentWorkspacePath(parsed.dest, ctx.basePath);
+            if (wsPath && isRasterImagePath(wsPath)) {
+              recordWorkspaceImage(ctx, wsPath);
+              resolvedUri = ctx.resolvedImages?.get(wsPath) ?? null;
+            }
+          }
+          if (resolvedUri) {
+            recordImageUrl(ctx, resolvedUri);
+            flushMarkdownChunk();
+            rawSegments.push({
+              kind: "image",
+              uri: resolvedUri,
+              alt: parsed.alt,
+              ...(parsed.linkUrl ? { linkUrl: parsed.linkUrl } : null),
+            });
+            continue;
+          }
+        }
+      }
+      markdownChunk.push(partLine);
+    }
   };
 
   let fence: string | null = null;
@@ -512,27 +696,30 @@ export function prepareMarkdownDocument(
   let previousBlank = true;
   let indentedCode = false;
 
-  for (const line of body.split(/\r?\n/)) {
+  for (const line of lines) {
     const [, marker, rest = ""] = FENCE.exec(line) ?? [];
     if (fence !== null) {
       if (marker && marker[0] === fence[0] && marker.length >= fence.length && !rest.trim()) fence = null;
       out.push(line);
+      markdownChunk.push(line);
       continue;
     }
     const stripped = line.replace(/^(?: {0,3}>)+ ?/, "");
     if (!stripped.trim()) {
-      flush();
+      flushParagraph();
       previousBlank = true;
       out.push(line);
+      markdownChunk.push(line);
       continue;
     }
     const indent = indentWidth(stripped);
     const wasBlank = previousBlank;
     previousBlank = false;
     if ((indentedCode || wasBlank) && indent >= listColumn + 4) {
-      flush();
+      flushParagraph();
       indentedCode = true;
       out.push(line);
+      markdownChunk.push(line);
       continue;
     }
     indentedCode = false;
@@ -541,9 +728,10 @@ export function prepareMarkdownDocument(
     else if (wasBlank && indent < listColumn) listColumn = 0;
 
     if (marker && !(marker[0] === "`" && rest.includes("`"))) {
-      flush();
+      flushParagraph();
       fence = marker;
       out.push(line);
+      markdownChunk.push(line);
       continue;
     }
 
@@ -551,11 +739,12 @@ export function prepareMarkdownDocument(
     if (paragraph.length === 0 && !line.trimStart().startsWith(">")) {
       const refMatch = REFERENCE_DEF.exec(line);
       if (refMatch) {
-        const [, prefix, rawDest, suffix] = refMatch;
-        const unescaped = (rawDest!.startsWith("<") ? rawDest!.slice(1, -1) : rawDest!).replace(ESCAPED_PUNCTUATION, "$1").trim();
+        const [, prefix, , rawDest, suffix] = refMatch;
+        const unescaped = unescapeDestination(rawDest!);
         if (isRenderableImageUrl(unescaped)) {
           recordImageUrl(ctx, unescaped);
           out.push(line);
+          refDefLines.push(line);
           continue;
         }
         const workspacePath = resolveDocumentWorkspacePath(unescaped, ctx.basePath);
@@ -564,24 +753,35 @@ export function prepareMarkdownDocument(
           const resolvedUrl = ctx.resolvedImages?.get(workspacePath);
           if (resolvedUrl) {
             recordImageUrl(ctx, resolvedUrl);
-            out.push(`${prefix}${escapeAngleDestination(resolvedUrl)}${suffix}`);
+            const updated = `${prefix}${escapeAngleDestination(resolvedUrl)}${suffix}`;
+            out.push(updated);
+            refDefLines.push(updated);
             continue;
           }
         }
         out.push(line);
+        refDefLines.push(line);
         continue;
       }
     }
 
-    if (item || HEADING.test(stripped)) flush();
+    if (item || HEADING.test(stripped)) flushParagraph();
     paragraph.push(line);
-    if (HEADING.test(stripped)) flush();
+    if (HEADING.test(stripped)) flushParagraph();
   }
-  flush();
+  flushParagraph();
+  flushMarkdownChunk();
+
+  // Keep reference link definitions available to every split Markdown chunk without rendering empty trailing blocks.
+  const refBlock = refDefLines.length > 0 ? `\n\n${refDefLines.join("\n")}` : "";
+  const segments = refBlock
+    ? rawSegments.map((seg) => (seg.kind === "markdown" ? { ...seg, markdown: `${seg.markdown}${refBlock}` } : seg))
+    : rawSegments;
 
   return {
     frontmatter,
     markdown: out.join("\n"),
+    segments,
     workspaceImagePaths: ctx.workspaceImagePaths,
     imageUrls: ctx.imageUrls,
   };

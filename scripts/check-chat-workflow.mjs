@@ -2318,6 +2318,7 @@ const bubbleScope = {
   setImageViewerPayload: () => {},
   DOCUMENT_MD4C_FLAGS: { latexMath: true, admonitions: true, highlight: true },
   FrontmatterCard: "FrontmatterCard",
+  DocumentImage: "DocumentImage",
   TEXT_FAMILY: undefined,
   NO_PATHS: [],
   BubbleContext: null,
@@ -2328,11 +2329,14 @@ const bubbleScope = {
 };
 const bubbleModule = new Function(...Object.keys(bubbleScope), ts.transpileModule(`${bubbleFunctions.join("\n")}\nreturn { MessageContent, MarkdownDocument, enrichedMarkdownStyle };`, { compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React } }).outputText)(...Object.values(bubbleScope));
 const bubbleRender = bubbleModule.MessageContent;
-const docTree = bubbleModule.MarkdownDocument({ markdown: "- [ ] task", spaceId: "space" });
-const docMarkdownNode = docTree.props.children.find((child) => child?.type === "EnrichedMarkdownText");
+const docTree = bubbleModule.MarkdownDocument({ markdown: "- [ ] task\n\n![Remote](https://cdn.example/pic.png)", spaceId: "space" });
+const docChildren = docTree.props.children.flat();
+const docMarkdownNode = docChildren.find((child) => child?.type === "EnrichedMarkdownText");
+const docImageNode = docChildren.find((child) => child?.type === "DocumentImage");
 assert.equal(docMarkdownNode?.props.enableTaskListItemToggle, false, "a file preview cannot toggle tasks it would not save");
-assert.equal(typeof docMarkdownNode?.props.onImagePress, "function", "tapping an image in a file preview opens the image viewer");
-assert.equal(docMarkdownNode?.props.markdownStyle.image.resizeMode, "contain", "document images preserve aspect ratio");
+assert.equal(typeof docMarkdownNode?.props.onImagePress, "function", "tapping an inline image in a file preview opens the image viewer");
+assert.equal(docImageNode?.props.uri, "https://cdn.example/pic.png", "standalone remote images render via native React Native Image");
+assert.equal(docImageNode?.props.alt, "Remote");
 const markdownTheme = { mode: "dark", colors: { text: "#f7f8fa", textMuted: "muted", textSecondary: "secondary", borderStrong: "border-strong", accentBorder: "accent-border", accent: "accent", border: "border", surfaceRaised: "raised", userBubbleCodeBackground: "user-code" } };
 const userInlineCode = bubbleModule.enrichedMarkdownStyle(markdownTheme, "#fff6f0", "user-link", true).code;
 assert.equal(userInlineCode.color, "#fff6f0", "inline code on a user bubble keeps the bubble foreground");
@@ -5668,6 +5672,26 @@ for (const notFile of ["#top", "//cdn.example/a.png", "www.example.com/a.png", "
     "data:image/jpeg;base64,AAAA",
     "https://signed.example/logo.webp",
   ]);
+  const imageSegments = resolved.segments.filter((s) => s.kind === "image");
+  assert.deepEqual(
+    imageSegments.map((s) => ({ uri: s.uri, alt: s.alt })),
+    [
+      { uri: "https://cdn.example/remote.png", alt: "Remote" },
+      { uri: "https://signed.example/diagram.png?sig=1(2)", alt: "Local" },
+      { uri: "data:image/jpeg;base64,AAAA", alt: "Screen" },
+      { uri: "https://signed.example/logo.webp", alt: "Ref" },
+    ],
+    "standalone remote, local, HTML, and reference images split into DocumentImage segments in order",
+  );
+
+  const multilineHtml = prepareMarkdownDocument(
+    "Intro\n\n<p align=\"center\">\n  <a href=\"https://example.com\">\n    <img\n      src=\"https://cdn.example/hero.png\"\n      alt=\"Hero\"\n      width=\"600\"\n    />\n  </a>\n</p>\n\nOutro",
+  );
+  assert.deepEqual(
+    multilineHtml.segments.filter((s) => s.kind === "image"),
+    [{ kind: "image", uri: "https://cdn.example/hero.png", alt: "Hero", linkUrl: "https://example.com" }],
+    "multi-line HTML image wrappers extract cleanly into image segments",
+  );
 }
 
 // Permanent sandbox images are read once; temporary Runtime links refresh before expiry.
