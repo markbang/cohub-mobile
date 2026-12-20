@@ -37,7 +37,7 @@ import { createNewChatDraft } from "../src/data/new-chat-draft.ts";
 import { BOT_BUBBLE_INSET, BOT_TIME_GAP_MS, BOT_TURN_GAP, botContextWindow, botContextWindowFrom, botDirectory, botEntries, botExchange, botExchangeText, botMessageSpace, botModelFrom, botNoteSpace, botPlacements, botVoice, isBotSpace, latestBotNote, pinnedBotEntries, PRIMARY_BOT_SLUG, relayContent, turnModelSelection } from "../src/data/bot-mode.ts";
 import { firstCatalogModel } from "../src/model-catalog.ts";
 import { createSendFlight, interpolateSendBubbleRect, isSendBubbleMessage, measureSendBubbleSource } from "../src/ui/send-bubble-motion.ts";
-import { previewLayout, previewPosition, previewWords } from "../src/ui/text-preview-layout.ts";
+import { PREVIEW_EDGE, previewLayout, previewPosition, previewWords } from "../src/ui/text-preview-layout.ts";
 import { motion } from "../src/motion.ts";
 import { getResourcePinState, invalidateResourcePinReads, isResourcePinned, setResourcePin } from "../src/data/resource-pins.ts";
 import { createOptimisticWrites } from "../src/data/optimistic-write.ts";
@@ -4224,10 +4224,36 @@ assert.equal(getComposerLayout({ ...overflowInput, measure: { inline: overflowHe
   assert.deepEqual(position(0), { x: 51, line: 0 });
   assert.deepEqual(position(1), { x: 0, line: 1 });
   assert.ok(position(0.75).x > 96 && position(0.75, 1).x < 0, "the word crosses opposite edges, never diagonally through the paragraph");
-  assert.equal(position(0.75).line, position(0.75, 1).line, "both edge copies share a baseline");
+  assert.equal(position(0.75, 1).line, position(0.75).line + 1, "the incoming text must not cover the beginning of its outgoing line");
   assert.equal(position(0.75).x - position(0.75, 1).x, stride);
   assert.ok(position(0.5).x < position(0.75).x, "shrinking retraces the same path");
   assert.deepEqual(previewWords("行舟，入夜。", true), ["行", "舟，", "入", "夜。"]);
+
+  // Only the style worklet's own captured inputs wake the native mapper between React renders.
+  const run = loadChromeComponent("../src/components/TextSizePreview.tsx", "MovingRun", { memo: (render) => render });
+  const { transformSync } = createRequire(import.meta.url)("@babel/core");
+  const { code } = transformSync(run.toString(), {
+    filename: "src/components/TextSizePreview.tsx", plugins: ["react-native-worklets/plugin"], configFile: false, babelrc: false,
+  });
+  let frame = 0;
+  const progress = { get: () => frame };
+  const subscribers = [];
+  const scope = {
+    React: chromeScope.React, Animated: { Text: "Text" }, PREVIEW_EDGE, previewPosition,
+    useAnimatedStyle(update) { if (update.__closure.includes(progress)) subscribers.push(update); },
+  };
+  const render = new Function(...Object.keys(scope), `${code}\nreturn MovingRun;`)(...Object.values(scope));
+  render({ ...runs[1], sizes, stride, progress, fontScale: 1 });
+  assert.equal(subscribers.length, 2, "both edge copies must subscribe to animation frames");
+  for (const p of [0, 0.25, 0.75, 0.5, 1]) {
+    frame = p;
+    for (const [copy, style] of subscribers.entries()) {
+      const { x, line } = position(p, copy);
+      const { translateX, translateY } = Object.assign({}, ...style().transform);
+      assert.equal(translateX, x + PREVIEW_EDGE);
+      assert.equal(translateY, line * (21 + 7 * p));
+    }
+  }
 }
 
 // The capsule: one row is 48 pt, and a corner is half the shorter of the capsule and the 24 pt corner.

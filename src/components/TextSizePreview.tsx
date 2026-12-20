@@ -1,5 +1,5 @@
 import { LinearGradient } from "expo-linear-gradient";
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import { Text, View, useWindowDimensions } from "react-native";
 import Animated, { useAnimatedStyle, useReducedMotion, useSharedValue, withSpring, type SharedValue } from "react-native-reanimated";
 import { useTranslation } from "@/src/i18n";
@@ -63,11 +63,10 @@ type RunProps = {
   fontScale: number;
 };
 
-function MovingRun({ text, offsets, stride, sizes, progress, fontScale }: RunProps) {
+const MovingRun = memo(function MovingRun({ text, offsets, stride, sizes, progress, fontScale }: RunProps) {
   const largest = sizes[sizes.length - 1];
-  const position = (copy: number) => {
+  const position = (p: number, copy: number) => {
     "worklet";
-    const p = progress.get();
     const { x, line } = previewPosition(offsets, stride, p, copy);
     const from = Math.min(Math.floor(p), sizes.length - 2);
     const a = sizes[from];
@@ -77,11 +76,12 @@ function MovingRun({ text, offsets, stride, sizes, progress, fontScale }: RunPro
     const lineHeight = (a.lineHeight + step * (b.lineHeight - a.lineHeight)) * fontScale;
     return { transform: [{ translateX: x + PREVIEW_EDGE }, { translateY: line * lineHeight }, { scale }] };
   };
-  const outgoing = useAnimatedStyle(() => position(0));
-  const incoming = useAnimatedStyle(() => position(1));
+  // Reanimated subscribes to values captured by the style itself, not by a nested worklet.
+  const outgoing = useAnimatedStyle(() => position(progress.get(), 0));
+  const incoming = useAnimatedStyle(() => position(progress.get(), 1));
   const style = { ...largest, width: stride * 2, transformOrigin: "top left" };
   return <>
-          <Animated.Text className="absolute left-0 top-0 text-fg" numberOfLines={1} style={[style, outgoing]}>{text}</Animated.Text>
+    <Animated.Text className="absolute left-0 top-0 text-fg" numberOfLines={1} style={[style, outgoing]}>{text}</Animated.Text>
     <Animated.Text className="absolute left-0 top-0 text-fg" numberOfLines={1} style={[style, incoming]}>{text}</Animated.Text>
   </>;
-}
+});

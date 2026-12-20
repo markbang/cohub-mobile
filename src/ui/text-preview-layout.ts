@@ -42,6 +42,6 @@ export function previewPosition(offsets: number[], stride: number, progress: num
   "worklet";
   const from = Math.min(Math.floor(progress), offsets.length - 2);
   const offset = offsets[from] + (offsets[from + 1] - offsets[from]) * (progress - from);
-  const line = Math.floor(offset / stride);
-  return { x: offset - line * stride - copy * stride, line };
+  const line = Math.floor(offset / stride) + copy;
+  return { x: offset - line * stride, line };
 }
