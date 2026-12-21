@@ -1,5 +1,30 @@
 # Changelog
 
+## [2.3.20](https://github.com/markbang/cohub-mobile/compare/v2.3.19...v2.3.20) (2026-12-20)
+
+
+### Features
+
+* adopt @neta-art/cohub 13.37.0 and recent Cohub updates ([0c82a79](https://github.com/markbang/cohub-mobile/commit/0c82a79ac16cfd43ccdbf4bbc34f200ceafd9a6a))
+* **chat:** add pins, media generation, connection mentions and continuous dictation ([8255857](https://github.com/markbang/cohub-mobile/commit/825585764364c2c79ff8242feb0b203d27e5fd9a))
+* **files:** support images, frontmatter, and relative links in Markdown preview ([c148a04](https://github.com/markbang/cohub-mobile/commit/c148a0438e256e553cd64aaac71804a85170a670))
+* preview Local Space images and adopt Cohub SDK 13.45 ([275eb9f](https://github.com/markbang/cohub-mobile/commit/275eb9fe61637567e96cb8ef8ae715b363209b40))
+* **settings:** add text size preview sheet ([f3ff32a](https://github.com/markbang/cohub-mobile/commit/f3ff32ad7ee479c994b421577ff8d437302b7f73))
+* support multi-account management across prod and dev ([35c40ea](https://github.com/markbang/cohub-mobile/commit/35c40ea99a121fd8aef71160dd45e27186c62771))
+
+
+### Fixes
+
+* **files:** render Markdown document images via React Native Image ([a88c25e](https://github.com/markbang/cohub-mobile/commit/a88c25e81051a7961679578cfad1bef46afc9a38))
+* **files:** render SVG badges and honor HTML image size and alignment in Markdown preview ([1ad433a](https://github.com/markbang/cohub-mobile/commit/1ad433a4413c6767043a26d816228019f91b98b0))
+* isolate add-account sign-in storage from active session ([16be86b](https://github.com/markbang/cohub-mobile/commit/16be86b502623b6c2930874be98fb630f87cdb1b))
+* **navigation:** target the nested Chats and Spaces tab routes ([fecd656](https://github.com/markbang/cohub-mobile/commit/fecd6560229fb554069a7a281500f24589d39b02))
+* place switch account button directly above sign out ([d8cf89c](https://github.com/markbang/cohub-mobile/commit/d8cf89ce7c33877db04ab01a36901d44fa11e6d6))
+* **settings:** animate text size reflow preview ([0fd487e](https://github.com/markbang/cohub-mobile/commit/0fd487ed1045c1aa91d6015cb4221634d16a0c4f))
+* **settings:** subscribe text reflow to animation frames and wrap onto the next line ([6f83391](https://github.com/markbang/cohub-mobile/commit/6f8339136855b721298f7cea84ed4041c676878a))
+* **ui:** keep selected filter chip labels on one line ([3e072b1](https://github.com/markbang/cohub-mobile/commit/3e072b1634418083925c7d576525106229f1f328))
+* **web:** declare worklet-captured sheet panels before sheetMorphFrame ([#305](https://github.com/markbang/cohub-mobile/issues/305)) ([f4df2f1](https://github.com/markbang/cohub-mobile/commit/f4df2f1eccb07eec8783caee547e02580960bd6e))
+
 ## [2.3.19](https://github.com/markbang/cohub-mobile/compare/v2.3.18...v2.3.19) (2026-12-02)
 
 
