@@ -1,4 +1,4 @@
-import type { CohubClient, PublicGenerationDeclaration, SessionTurnRecord } from "@neta-art/cohub";
+import type { Ask, CohubClient, PublicGenerationDeclaration, SessionTurnRecord } from "@neta-art/cohub";
 
 export function textGenerationModels(models: PublicGenerationDeclaration[]): PublicGenerationDeclaration[] {
   return models.filter(({ hidden, content, parameters }) => !hidden && content.input.some((input) => input.type === "text")
@@ -16,12 +16,21 @@ export function generationTaskIds(turns: readonly SessionTurnRecord[]): string[]
   return [...ids];
 }
 
-export async function generate(client: CohubClient, input: { spaceId: string; sessionId: string; model: string; text: string; count: number; clientMessageId: string }): Promise<{ sessionId: string; ids: string[] }> {
-  const { spaceId, sessionId, model, text, count, clientMessageId } = input;
+type GenerationInput = { spaceId: string; model: string; text: string; count: number };
+
+function generationRequest({ spaceId, model, text, count }: GenerationInput) {
   if (!text.trim() || !model || !spaceId || !Number.isInteger(count) || count < 1 || count > 16) throw new Error("Invalid generation request");
-  const result = await client.space(spaceId).prompt({ mode: "create", sessionId: sessionId || null, clientMessageId,
-    generation: { model, count, content: [{ type: "text", text: text.trim() }] },
-  });
+  return { model, count, content: [{ type: "text" as const, text: text.trim() }] };
+}
+
+export function estimateGeneration(client: CohubClient, input: GenerationInput, signal: AbortSignal) {
+  return client.generations.estimate({ spaceId: input.spaceId, ...generationRequest(input) }, { signal });
+}
+
+export async function generate(client: CohubClient, input: GenerationInput & { sessionId: string; clientMessageId: string }): Promise<{ sessionId: string; ids: string[]; ask?: Ask }> {
+  const { spaceId, sessionId, clientMessageId } = input;
+  const result = await client.space(spaceId).prompt({ mode: "create", sessionId: sessionId || null, clientMessageId, generation: generationRequest(input) });
+  if (result.mode === "held") return { sessionId: result.sessionId, ids: [], ask: result.ask };
   if (result.mode !== "immediate" || !result.execution) throw new Error("Missing generation task IDs");
   return { sessionId: result.session.id, ids: result.execution.taskRunIds ?? [result.execution.taskRunId] };
 }

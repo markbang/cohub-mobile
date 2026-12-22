@@ -1,10 +1,10 @@
-import type { CohubClient, CronJobRecord, SandboxSpecId, SpaceMember, SpaceModListItem, SpaceRole, SpaceSandboxConfig, SpaceSandboxRecord, SpaceWalletSummary, WorkspaceUsage } from "@neta-art/cohub";
+import type { CohubClient, CronJobRecord, SandboxSpecId, SpaceEnvInput, SpaceMember, SpaceModListItem, SpaceRole, SpaceSandboxConfig, SpaceSandboxRecord, SpaceWalletSummary, WorkspaceUsage } from "@neta-art/cohub";
 import { useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { useCallback, useMemo, type SetStateAction } from "react";
 import { useTranslation } from "@/src/i18n";
 import { useScreenQuery } from "./query";
 
-export type SpaceEnvironmentItem = { name: string; value: string };
+export type SpaceEnvironmentItem = SpaceEnvInput;
 type InvitationItem = { token: string; role: SpaceRole; status: string };
 export type SpaceSettingsResourceState = { loading: boolean; loaded: boolean; error: string | null };
 type Ports = Record<string, { url?: string; port?: number }>;
@@ -31,7 +31,7 @@ export function useSpaceSettings(client: CohubClient | null, spaceId: string) {
   const space = client && spaceId ? client.space(spaceId) : null;
   // Independent sections settle on their own; a failed port or permission read cannot hide the rest.
   const queries = {
-    env: useScreenQuery({ queryKey: spaceSettingsKey(spaceId, "env"), queryFn: async () => (await space!.env.list()).env as SpaceEnvironmentItem[], enabled }),
+    env: useScreenQuery({ queryKey: spaceSettingsKey(spaceId, "env"), queryFn: async () => (await space!.env.list()).env, enabled }),
     config: useScreenQuery({ queryKey: spaceSettingsKey(spaceId, "config"), queryFn: async (): Promise<SpaceSandboxConfig | null> => (await space!.getConfig()).config.sandbox, enabled }),
     sandbox: useScreenQuery({ queryKey: spaceSettingsKey(spaceId, "sandbox"), queryFn: async (): Promise<SpaceSandboxRecord | null> => (await space!.sandbox.get()).sandbox, enabled }),
     // Only Space details carry the workspace measurement; local Runtimes have none.

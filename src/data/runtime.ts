@@ -15,15 +15,16 @@ export function continuesSessionRequest(turn: {
 }
 
 export function canUseRuntimeHarness(status: SpaceRuntimeStatus | null, harness: RuntimeHarness): boolean {
-  return harness === "cohub" || Boolean(status?.kind === "local" && status.online && status.capabilities?.harnesses.includes(harness));
+  return harness === "cohub" || Boolean(status?.kind === "local" && status.online && status.machine?.online !== false && status.capabilities?.harnesses.includes(harness));
 }
 
 export type HarnessAvailability = "ready" | "offline" | "missing";
 export type HarnessOption = { harness: RuntimeHarness; availability: HarnessAvailability };
 
-/** Mirrors web: every local Harness is listed so an offline Runtime or an uninstalled CLI reads as a state, not an absence. */
+/** A machine shared without a Harness worker runs only on Cohub. */
 export function harnessOptions(status: SpaceRuntimeStatus | null): HarnessOption[] {
-  const online = status?.kind === "local" && status.online;
+  if (status?.machine && !status.capabilities?.harnesses.length) return [{ harness: "cohub", availability: "ready" }];
+  const online = status?.kind === "local" && status.online && status.machine?.online !== false;
   const local = LOCAL_HARNESSES.map((harness): HarnessOption => ({
     harness,
     availability: !online ? "offline" : canUseRuntimeHarness(status, harness) ? "ready" : "missing",
@@ -36,7 +37,7 @@ export function harnessOptions(status: SpaceRuntimeStatus | null): HarnessOption
 }
 
 export function localModelsForHarness(status: SpaceRuntimeStatus | null, harness: RuntimeHarness): LocalRuntimeModel[] {
-  if (!status?.online || harness === "cohub") return [];
+  if (!status?.online || status.machine?.online === false || harness === "cohub") return [];
   return (status.capabilities?.models ?? [])
     .filter((model) => model.harness === harness)
     .map(({ provider, id, name, reasoning, defaultThinkingLevel, thinkingLevelMap }) => ({ provider, id, name, reasoning, defaultThinkingLevel, thinkingLevelMap }));

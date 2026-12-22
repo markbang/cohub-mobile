@@ -28,6 +28,7 @@ import { debugAlias, record as recordDebugEvent } from "@/src/data/debug-session
 import { markChatEntry, startChatEntry } from "@/src/data/chat-entry-trace";
 import { useSpaceList as useSpaceListQuery, useSpaceListOwner } from "@/src/data/use-space-list";
 import { createAppQueryClient, createScopeInvalidator } from "@/src/data/query";
+import { rememberAsk } from "@/src/data/session-asks";
 import { applyInboxChanged, isInboxChanged } from "@/src/data/inbox";
 import { applySpaceToSessionSummaries, listAllSpaces, personalSpaceActivity, type SpaceVisit } from "@/src/data/space-list";
 import { reconcileSessionHead } from "@/src/data/session-list-sync";
@@ -378,7 +379,7 @@ type Action =
   | { type: "message-add"; sessionId: string; message: MessageRecord }
   | { type: "message-optimistic"; sessionId: string; message: MessageRecord }
   | { type: "send-submit"; sessionId: string; clientMessageId: string; turnSequence: number; queuedFollowup: boolean }
-  | { type: "send-accepted"; sessionId: string; clientMessageId: string }
+  | { type: "send-accepted"; sessionId: string; clientMessageId: string; held?: boolean }
   | { type: "send-failed"; sessionId: string; clientMessageId: string; message: string }
   | { type: "send-discard"; sessionId: string; messageId: string }
   | { type: "stream-state"; sessionId: string; stream: StreamView }
@@ -469,6 +470,10 @@ function preferNewerSession(current: SessionRecord | null | undefined, incoming:
   const currentTime = Date.parse(current.updatedAt);
   const incomingTime = Date.parse(incoming.updatedAt);
   if (Number.isFinite(currentTime) && Number.isFinite(incomingTime) && currentTime > incomingTime) return current;
+  // Input changes have their own revision, independent of the Chat's update time.
+  if (current.awaitingInputReadAt && (!incoming.awaitingInputReadAt || current.awaitingInputReadAt > incoming.awaitingInputReadAt)) {
+    incoming = { ...incoming, awaitingInput: current.awaitingInput, awaitingInputReadAt: current.awaitingInputReadAt };
+  }
   // Turn pages return the Session without resolving its archive; the last known state stands until one does.
   return incoming.archivedAt === undefined && current.archivedAt !== undefined ? { ...incoming, archivedAt: current.archivedAt } : incoming;
 }
@@ -619,7 +624,9 @@ function reducer(state: AppState, action: Action): AppState {
         const current = runningSessions[source];
         if (current) runningSessions[source] = { ...current, sessions: sortByRecent(current.sessions.map(patch).filter(isListedSession)) };
       }
-      return { ...state, sessions: sortByRecent(state.sessions.map(patch).filter(isListedSession)), runningSessions };
+      const next = { ...state, sessions: sortByRecent(state.sessions.map(patch).filter(isListedSession)), runningSessions };
+      if (action.session.initiator) next.runningSessions = placeRunningSession(next, action.sessionId);
+      return next;
     }
     case "sessions-head-error":
       return { ...state, sessionsError: action.message };
@@ -921,6 +928,8 @@ function reducer(state: AppState, action: Action): AppState {
       const current = state.sessionViews[action.sessionId] ?? emptyView();
       // Only this send's row, if its Turn did not already replace it (a Turn outside the loaded window).
       if (!current.messages.some((message) => isLocalSend(message) && message.meta?.clientMessageId === action.clientMessageId)) return state;
+      // A held prompt belongs to its Ask until the server creates a Turn.
+      if (action.held) return updateView(state, action.sessionId, { messages: current.messages.filter((message) => !isLocalSend(message) || message.meta?.clientMessageId !== action.clientMessageId) });
       const messages = current.messages.map((message) => {
         if (!isLocalSend(message) || message.meta?.clientMessageId !== action.clientMessageId) return message;
         const meta = { ...(message.meta ?? {}) };
@@ -1582,7 +1591,7 @@ export function AppProvider({
   useEffect(() => {
     if (!client) return;
     const recovery = createRealtimeRecovery({
-      reconnect: () => client.resumeRealtime(),
+      reconnect: () => client.resumeRealtime({ redial: true }),
       onUnavailableChange: setConnectionUnavailable,
       graceMs: REALTIME_UNAVAILABLE_GRACE_MS,
     });
@@ -1732,6 +1741,10 @@ export function AppProvider({
         space: typeof event.spaceId === "string" ? debugAlias("space", event.spaceId) : null,
         session: typeof event.sessionId === "string" ? debugAlias("session", event.sessionId) : null,
       });
+      if (event.type === "machines.changed") {
+        void queryClient.invalidateQueries({ queryKey: ["machines"] });
+        void queryClient.invalidateQueries({ predicate: ({ queryKey }) => typeof queryKey[0] === "string" && queryKey[0].endsWith(":runtime") });
+      }
       if (event.type === "connections.changed" || event.type === "connections.health.changed") {
         void queryClient.invalidateQueries({ queryKey: ["channels"] });
         void queryClient.invalidateQueries({ queryKey: ["connections", "mentions"] });
@@ -2416,6 +2429,7 @@ export function AppProvider({
             ...(options.compactFirst && !options.note ? { compactFirst: true } : {}),
           });
           const upsert = (response: Awaited<typeof request>) => {
+            if (response.mode === "held") return rememberAsk(queryClient, response.ask);
             if (response.mode !== "immediate") throw new Error(translate("data.messageNotAccepted"));
             recordDebugEvent("chat.send.server_accepted", { turnSequence: response.turn.sequence, status: response.turn.status });
             dispatch({ type: "turn-upsert", sessionId, session: response.session, turn: withFallbackUserContent(response.turn, content, text) });
@@ -2425,7 +2439,7 @@ export function AppProvider({
           if (first) upsert(first.response);
           // The Turn is in; the late response only repeats it, and its failure no longer means anything.
           else void request.then(upsert).catch(() => undefined);
-          dispatch({ type: "send-accepted", sessionId, clientMessageId });
+          dispatch({ type: "send-accepted", sessionId, clientMessageId, held: first?.response.mode === "held" });
           // The accepted Turn owns this message now; a leftover local row would come back as a failed send.
           void deleteMessages(userKey, sessionId, [optimistic.id]).catch(() => undefined);
           attachmentUploads?.forget(target, attachments);
@@ -2500,6 +2514,11 @@ export function AppProvider({
         ...options.execution,
       }).catch(unclaim);
       attachmentUploads?.forget(uploadTarget, attachments);
+      if (result.mode === "held") {
+        rememberAsk(queryClient, result.ask);
+        void queryClient.invalidateQueries();
+        return { sessionId: result.sessionId, held: true };
+      }
       if (result.mode !== "immediate" || !result.session) {
         throw new Error(translate("data.newChatNotCreated"));
       }
@@ -2544,7 +2563,7 @@ export function AppProvider({
       void saveSessions(userKey, [session]).catch(() => undefined);
       void saveMessages(userKey, result.session.id, messages).catch(() => undefined);
       void queryClient.invalidateQueries();
-      return { session: result.session, turn, message };
+      return { sessionId: result.session.id, held: false };
     },
     [attachmentUploads, client, dispatch, queryClient, userKey, userUuid, stateRef],
   );

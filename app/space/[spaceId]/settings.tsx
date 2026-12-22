@@ -65,6 +65,7 @@ export default function SpaceSettingsScreen() {
   const [customTtlUnit, setCustomTtlUnit] = useState<CustomTtlUnit>("hours");
   const [customTtlError, setCustomTtlError] = useState<string | null>(null);
   const [envOpen, setEnvOpen] = useState(false);
+  const [secret, setSecret] = useState(true);
   const [removing, setRemoving] = useState<{ userId: string; name: string } | null>(null);
   const idlePolicy = config?.autoDestroy.mode === "idle" ? config.autoDestroy : null;
   const sandboxBusy = busy || restarting || resources.config.loading;
@@ -89,11 +90,12 @@ export default function SpaceSettingsScreen() {
     void updateSandbox({ autoDestroy: { mode: "idle", ttlSeconds: seconds } });
   };
 
-  const addEnv = async () => {
-    if (!client || !spaceId || !name.trim()) return;
+  const saveEnv = async (existing?: SpaceEnvironmentItem) => {
+    if (!client || !spaceId || busy || (!existing && !name.trim())) return;
     setBusy(true);
     try {
-      const result = await client.space(spaceId).env.create({ name: name.trim(), value });
+      const api = client.space(spaceId).env;
+      const result = existing ? await api.update(existing.name, { secret: true }) : await api.create({ name: name.trim(), value, secret });
       setEnv(result.env);
       setEnvOpen(false);
       setName("");
@@ -280,6 +282,7 @@ export default function SpaceSettingsScreen() {
               key={item.name}
               item={item}
               visible={visibleEnv.has(item.name)}
+              onProtect={busy ? undefined : () => void saveEnv(item)}
               onToggle={() => setVisibleEnv((current) => {
                 const next = new Set(current);
                 if (next.has(item.name)) next.delete(item.name);
@@ -289,7 +292,7 @@ export default function SpaceSettingsScreen() {
               onCopy={() => void Clipboard.setStringAsync(item.value).then(() => toast({ title: t("space.settings.copied"), tone: "success" }))}
             />
           ))}
-          <GroupAddRow label={t("space.settings.addEnvironment")} disabled={resources.env.loading} onPress={() => setEnvOpen(true)} last />
+          <GroupAddRow label={t("space.settings.addEnvironment")} disabled={busy || resources.env.loading} onPress={() => { setSecret(true); setEnvOpen(true); }} last />
         </SettingsGroup>
 
         {deviceRuntimeSupported && spaceId && sandbox?.provider === "local" ? <View className="mb-6 px-4"><DeviceRuntimeSection spaceId={spaceId} /></View> : null}
@@ -497,9 +500,9 @@ export default function SpaceSettingsScreen() {
         visible={envOpen}
         detent="fit"
         title={t("space.settings.addEnvironment")}
-        onClose={() => setEnvOpen(false)}
+        onClose={() => { setEnvOpen(false); setName(""); setValue(""); }}
         dismissible={!busy}
-        confirm={{ label: t("space.settings.addEnvironment"), loading: busy, disabled: !name.trim(), onPress: () => void addEnv() }}
+        confirm={{ label: t("space.settings.addEnvironment"), loading: busy, disabled: !name.trim(), onPress: () => void saveEnv() }}
         testID="space-add-env-sheet"
       >
         <View className="gap-3">
@@ -523,10 +526,10 @@ export default function SpaceSettingsScreen() {
             autoCorrect={false}
             editable={!busy}
             accessibilityLabel={t("space.settings.env.value")}
-            returnKeyType="done"
-            onSubmitEditing={() => void addEnv()}
-            className={FIELD_INPUT_CLASS}
+            multiline
+            className={`${FIELD_INPUT_CLASS} min-h-22 max-h-44`}
           />
+          <GroupRow leading={<GroupTile icon="shield" />} title={t("space.settings.env.secret")} subtitle={t("space.settings.env.secretHint")} trailing={<AppSwitch accessibilityLabel={t("space.settings.env.secret")} value={secret} disabled={busy} onValueChange={setSecret} />} last />
         </View>
       </AdaptiveSheet>
       <ConfirmSheet
@@ -568,15 +571,18 @@ function MemberMenu({ name, actions }: { name: string; actions: readonly Anchore
   </>;
 }
 
-function EnvironmentRow({ item, visible, onToggle, onCopy }: { item: SpaceEnvironmentItem; visible: boolean; onToggle: () => void; onCopy: () => void }) {
+function EnvironmentRow({ item, visible, onToggle, onCopy, onProtect }: { item: SpaceEnvironmentItem; visible: boolean; onToggle: () => void; onCopy: () => void; onProtect?: () => void }) {
   const { t } = useTranslation();
   return (
     <GroupRow
-      leading={<GroupTile icon="code" />}
+      leading={<GroupTile icon={item.secret ? "shield" : "code"} />}
       title={item.name}
       subtitle={visible ? item.value : "•".repeat(Math.min(16, Math.max(8, item.value.length)))}
       onPress={onCopy}
-      trailing={<IconButton name={visible ? "eye-off" : "eye"} label={visible ? t("space.settings.hideValue") : t("space.settings.showValue")} onPress={onToggle} />}
+      trailing={<View className="flex-row items-center">
+        {!item.secret ? <IconButton name="shield" label={t("space.settings.env.protect")} disabled={!onProtect} onPress={() => Alert.alert(t("space.settings.env.protect"), t("space.settings.env.secretHint"), [{ text: t("common.cancel"), style: "cancel" }, { text: t("space.settings.env.protect"), onPress: onProtect }])} /> : null}
+        <IconButton name={visible ? "eye-off" : "eye"} label={visible ? t("space.settings.hideValue") : t("space.settings.showValue")} onPress={onToggle} />
+      </View>}
     />
   );
 }

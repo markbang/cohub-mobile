@@ -10,6 +10,7 @@ import {
   applyComposerDisplayEdit,
   cohubLinkKey,
   mentionDisplayText,
+  machineSuggestions,
   detectSpaceMentionTrigger,
   draftMentions,
   findCohubLinks,
@@ -26,7 +27,7 @@ import {
 const SPACE_SEARCH_TYPES = ["space"] as const;
 const LINK_RESOLVE_LIMIT = 20;
 
-type MentionTab = "spaces" | "connections" | "users";
+type MentionTab = "spaces" | "connections" | "users" | "machines";
 export type SpaceMentionMenuState = {
   tab: MentionTab;
   setTab: (tab: MentionTab) => void;
@@ -108,6 +109,13 @@ export function useComposerMentions({ value, onChange, currentSpaceId, composer 
     queryKey: ["connections", "mentions"], enabled: Boolean(open && client && tab === "connections"),
     queryFn: () => client!.connections.list(),
   });
+  const machines = useScreenQuery({
+    queryKey: ["machines", "mentions"], enabled: Boolean(open && client && tab === "machines"),
+    queryFn: async () => {
+      const [data, me] = await Promise.all([client!.machines.discover(), client!.user.getMe()]);
+      return { ...data, username: me.profile.username };
+    },
+  });
   const members = useScreenQuery({
     queryKey: spaceSettingsKey(currentSpaceId ?? "", "members"), enabled: Boolean(open && client && currentSpaceId && tab === "users"),
     queryFn: async () => (await client!.space(currentSpaceId!).members.list()).items,
@@ -130,6 +138,10 @@ export function useComposerMentions({ value, onChange, currentSpaceId, composer 
     if (!open) return null;
     const normalized = normalizeSearchQuery(query);
     const shared = { query, tab, setTab, hasSpace: Boolean(currentSpaceId) };
+    if (tab === "machines") {
+      const items = machines.data ? machineSuggestions(machines.data, machines.data.username, normalized) : [];
+      return { ...shared, items, loading: machines.isLoading, remoteFailed: machines.isError, retry: () => void machines.refetch() };
+    }
     if (tab !== "spaces") {
       const source = tab === "users" ? members : connections;
       const suggestions: ComposerSuggestion[] = tab === "users"

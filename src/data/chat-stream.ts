@@ -9,7 +9,7 @@ export function isTerminalTurnStatus(status: string | null | undefined) {
 }
 
 export function isActiveTurnStatus(status: string | null | undefined) {
-  return status === "queued" || status === "running" || status === "abort_requested";
+  return status === "queued" || status === "running" || status === "abort_requested" || status === "suspended";
 }
 
 export function pendingStreamForTurn(turnId: string | null): {

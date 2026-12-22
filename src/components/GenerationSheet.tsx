@@ -1,11 +1,14 @@
 import type { CohubClient, SessionTurnRecord } from "@neta-art/cohub";
 import { generationOutputSource, isActiveGenerationTask, toGenerationTaskView } from "@neta-art/cohub/generation-task";
+import { useQueryClient } from "@tanstack/react-query";
 import { randomUUID } from "expo-crypto";
 import { useRouter } from "expo-router";
 import { useMemo, useRef, useState } from "react";
 import { FlatList, Image, Pressable, Text, TextInput, View } from "react-native";
 import { AdaptiveSheet } from "@/src/components/AdaptiveSheet";
-import { generate, generationTaskIds, textGenerationModels } from "@/src/data/chat-generation";
+import { estimateGeneration, generate, generationTaskIds, textGenerationModels } from "@/src/data/chat-generation";
+import { rememberAsk } from "@/src/data/session-asks";
+import { formatUsd } from "@/src/data/space-wallet";
 import { setImageViewerPayload } from "@/src/data/image-viewer";
 import { useScreenQuery } from "@/src/data/query";
 import { useTranslation } from "@/src/i18n";
@@ -41,6 +44,7 @@ export function GenerationSheet({ client, spaceId, sessionId, turns, onClose, on
 }) {
   const { t } = useTranslation();
   const catalog = useScreenQuery({ queryKey: ["generation-models"], queryFn: async () => textGenerationModels((await client.models.listMultimodal()).models) });
+  const cache = useQueryClient();
   const [text, setText] = useState("");
   const [count, setCount] = useState(1);
   const [model, setModel] = useState("");
@@ -53,6 +57,12 @@ export function GenerationSheet({ client, spaceId, sessionId, turns, onClose, on
   const sending = useRef(false);
   const selected = catalog.data?.find((item) => item.model === model);
   const visible = catalog.data?.filter((item) => `${item.title} ${item.model}`.toLowerCase().includes(search.trim().toLowerCase()));
+  const estimate = useScreenQuery({
+    queryKey: ["generation-estimate", spaceId, model, count, text.trim()],
+    enabled: false, gcTime: 0, retry: false,
+    queryFn: ({ signal }) => estimateGeneration(client, { spaceId, model, count, text }, signal),
+  });
+  const amount = estimate.data?.amountUsd;
   const submit = async () => {
     if (sending.current || !selected || !text.trim()) return;
     sending.current = true;
@@ -65,6 +75,10 @@ export function GenerationSheet({ client, spaceId, sessionId, turns, onClose, on
       request.current = null;
       setCreated((current) => [...result.ids, ...current]);
       setText("");
+      if (result.ask) {
+        rememberAsk(cache, result.ask);
+        onClose();
+      }
       onCreated(result.sessionId);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : t("generation.failed"));
@@ -78,7 +92,9 @@ export function GenerationSheet({ client, spaceId, sessionId, turns, onClose, on
       {ids.length ? <FlatList horizontal data={ids} keyExtractor={(id) => id} extraData={client} contentContainerClassName="gap-2" renderItem={({ item }) => <GenerationTile client={client} id={item} close={onClose} />} /> : null}
       <TextInput multiline editable={!busy} className={`${FIELD_INPUT_CLASS} min-h-22`} placeholder={t("generation.prompt")} accessibilityLabel={t("generation.prompt")} value={text} onChangeText={setText} />
       <View className="flex-row items-center gap-2">
-        <Text className="flex-1 text-caption text-fg-muted">{t("generation.billing")}</Text>
+        {selected && text.trim() ? <Pressable accessibilityRole="button" disabled={busy || estimate.isFetching} onPress={() => void estimate.refetch()} className="min-h-11 flex-1 justify-center active:opacity-70">
+          <Text className="text-subhead text-accent">{estimate.isFetching ? t("generation.estimating") : estimate.isError || (estimate.isSuccess && amount == null) ? t("generation.unavailable") : amount != null ? t("generation.estimate", { amount: formatUsd(amount, 8) }) : t("generation.check")}</Text>
+        </Pressable> : <Text className="flex-1 text-caption text-fg-muted">{t("generation.billing")}</Text>}
         <Pressable accessibilityRole="button" accessibilityLabel={t("generation.less")} disabled={busy || count === 1} onPress={() => setCount(count - 1)} className="size-11 items-center justify-center"><Text className={`text-title ${count === 1 ? "text-fg-faint" : "text-accent"}`}>−</Text></Pressable>
         <Text className="text-body tabular-nums text-fg">{count}</Text>
         <IconButton name="plus" label={t("generation.more")} disabled={busy || count === 16} onPress={() => setCount(count + 1)} />

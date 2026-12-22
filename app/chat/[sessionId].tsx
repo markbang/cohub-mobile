@@ -74,6 +74,7 @@ import { approvalModeFromTurns, approvalModesFor, canUseRuntimeHarness, continue
 import type { LocalExecution } from "@/src/data/context";
 import type { LocalExecutionMenu } from "@/src/components/ExecutionHarnessMenu";
 import { SessionApprovals } from "@/src/components/SessionApprovals";
+import { SessionAsks } from "@/src/components/SessionAsks";
 import { useSpaceRuntime } from "@/src/data/use-space-runtime";
 import { canForkTurn, harnessLabel, HttpError, type ApprovalMode, resolveWebBaseUrl, type SpaceRecord, type CohubClient, type ContentBlock, type LocalHarness, type MessageRecord, type ModelCatalogEntry, type SessionRecord, type SessionTurnRecord, type TaskRunRecord } from "@neta-art/cohub";
 import { appendVoiceText as appendDictation } from "@/src/data/voice-append";
@@ -871,7 +872,7 @@ function ChatContent({ sessionId: routeSessionId, draft = null, onCreated, initi
       hasLiveActivity: Boolean(liveStream || submitting),
     }) ?? ((timelineReady || unreadOpen === undefined) && !listLoaded ? "opening" : null);
   const threadPlaceholder = placeholder === "opening" && !openingDelayElapsed ? null : placeholder;
-  const running = Boolean(sessionId) && (latestTurnStatus === "running" || submitting || (liveStream && isLiveStreamStatus(view.stream?.status ?? "")));
+  const running = Boolean(sessionId) && (latestTurnStatus === "running" || latestTurnStatus === "suspended" || submitting || (liveStream && isLiveStreamStatus(view.stream?.status ?? "")));
   const coldResendTurns = useMemo(() => [...view.turns, ...view.turnIndex], [view.turnIndex, view.turns]);
   const coldResend = useColdResend({ eligible: Boolean(sessionId) && !bot && composerHarness === "cohub" && !running, turns: coldResendTurns, model: activeModel, models });
   const appendVoiceText = useCallback((text: string) => {
@@ -1627,9 +1628,9 @@ function ChatContent({ sessionId: routeSessionId, draft = null, onCreated, initi
       newChatDraft.accepted(!mountedRef.current);
       if (!mountedRef.current) return;
       takeoverRef.current = true;
-      setNewChat({ sessionId: result.session.id });
-      onCreated?.(result.session.id);
-      showSent();
+      setNewChat({ sessionId: result.sessionId });
+      onCreated?.(result.sessionId);
+      if (!result.held) showSent();
     }, (error: unknown) => {
       const message = error instanceof Error ? error.message : t("chat.startFailed.body");
       if (!mountedRef.current) return;
@@ -1987,6 +1988,7 @@ function ChatContent({ sessionId: routeSessionId, draft = null, onCreated, initi
         </Animated.View> : null}
         {mediaAsks.length > 0 ? <View className="px-3 pt-1 bg-background gap-2">{mediaAsks.map((ask) => <AttachmentChip key={ask.context.path ?? ask.context.url} name={mediaContextName(ask.context)} uri={ask.thumbnail} mimeType="image/*" onRemove={() => setMediaAsks((current) => current.filter((item) => item !== ask))} />)}</View> : null}
         {attachments.length > 0 ? <View className="px-3 pt-1 bg-background"><View ref={attachmentSourceRef} collapsable={false} style={{ maxHeight: ATTACHMENT_LIST_MAX_HEIGHT }}><ScrollView style={{ flexGrow: 0 }} contentContainerStyle={{ gap: 8 }} keyboardShouldPersistTaps="handled" onScroll={(event) => { attachmentScrollYRef.current = event.nativeEvent.contentOffset.y; }}>{attachments.map((attachment, index) => <ComposerAttachmentChip key={`${attachment.uri}-${index}`} target={uploadTarget} attachment={attachment} onRemove={() => { releaseUpload(attachment); setAttachments((current) => current.filter((_, itemIndex) => itemIndex !== index)); }} />)}</ScrollView></View></View> : null}
+        {client && sessionId && spaceId ? <SessionAsks key={sessionId} client={client} sessionId={sessionId} spaceId={spaceId} running={running} onRestore={(text) => restoreComposer(text, [])} onSettled={() => void refreshSession(sessionId, { silent: true }).catch(() => undefined)} /> : null}
         {/* Only local Harnesses ask for approval, so Cloud-only Chats never read for it. */}
         {sessionId && spaceId && (composerHarness !== "cohub" || view.turns.some((turn) => runtimeHarnessFromTurn(turn) !== "cohub")) ? <SessionApprovals client={client} spaceId={spaceId} sessionId={sessionId} running={running} harnessOf={(turnId) => runtimeHarnessFromTurn(view.turns.find((turn) => turn.id === turnId))} /> : null}
         {billingStopped ? <ComposerNotice icon="wallet" text={t("chat.billingStopped.notice")} action={t("chat.billingStopped.action")} onAction={() => router.push("/settings/billing")} /> : null}

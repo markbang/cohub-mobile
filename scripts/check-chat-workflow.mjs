@@ -48,7 +48,8 @@ import { sessionAttribution, sessionInitiatorFilterKeys, sessionInitiatorOf } fr
 import { chatThreadPlaceholder, claimedFailedSends, compactionInsertsTurn, isCompactionRecord, failedSendDraft, failedSendMessage, isAwaitingSubmit, isFailedSend, isLocalSend, isSubmittingSend, placeAwaitingSends, settleInterruptedSends, submitAwaitingSend, mergeDisplayMessages, mergeTurnWindows, messageIndexForTurn, messageRowKey, messagesFromTurns, messagesInWindow, nextTurnSequence, noteWindowTail, turnFitsWindow, turnSequenceForMessage, turnWindowsJoin, withFallbackUserContent, withTurnSequences } from "../src/data/session-history.ts";
 import { compactionFromMessage, compactionFromTurn, compactionStats, isCompactionMessage, turnCompactionCount } from "../src/data/compaction.ts";
 import { createDictationQueue } from "../src/data/dictation-queue.ts";
-import { generate, generationTaskIds, textGenerationModels } from "../src/data/chat-generation.ts";
+import { estimateGeneration, generate, generationTaskIds, textGenerationModels } from "../src/data/chat-generation.ts";
+import { askAnswers, asksKey, rememberAsk, resolveAsk, togglePick } from "../src/data/session-asks.ts";
 import { appendVoiceText } from "../src/data/voice-append.ts";
 import { mapRemoteSearchResults, normalizeSearchQuery } from "../src/data/session-search.ts";
 import { DEVICE_CLI, deviceCliStateKey, shouldInstallDeviceCli } from "../src/data/device-cli.ts";
@@ -87,7 +88,7 @@ import { fileImageUri, resolveSandboxImage, sandboxImageQuery } from "../src/dat
 import { COHUB_WEB_ORIGIN_SOURCE as MESSAGE_LINK_ORIGIN_SOURCE, messageMarkdownImages, resolveMessageLink, workspaceFilePath } from "../src/data/message-links.ts";
 import { isSvgImageUrl, parseMarkdownFrontmatter, parseSvgDimensions, prepareMarkdownDocument, resolveDocumentLink, resolveDocumentWorkspacePath } from "../src/data/markdown-document.ts";
 import { applyInboxChanged, applyInboxRead, hasInboxUnreadFor, INBOX_SUMMARY_KEY, inboxCopy, inboxListKey, inboxTarget, inboxUnreadLabel, isInboxChanged, markInboxRead, upsertInboxItems } from "../src/data/inbox.ts";
-import { applyComposerDisplayEdit, COHUB_WEB_ORIGIN_SOURCE, draftMentions, extractSpaceMentions, mentionDisplayText, detectSpaceMentionTrigger, findCohubLinks, restoreDraftMentions, insertSpaceMention, replaceCohubLinks, selectSpaceMentionSuggestions, textMatchScore } from "../src/data/space-mentions.ts";
+import { applyComposerDisplayEdit, COHUB_WEB_ORIGIN_SOURCE, draftMentions, extractSpaceMentions, machineSuggestions, mentionDisplayText, detectSpaceMentionTrigger, findCohubLinks, restoreDraftMentions, insertSpaceMention, replaceCohubLinks, selectSpaceMentionSuggestions, textMatchScore } from "../src/data/space-mentions.ts";
 import { androidUpdateApkUrl, selectYaotaAndroidUpdate, validateAndroidUpdateAsset, verifyAndroidUpdateIntegrity } from "../src/data/update-assets.ts";
 import { isSettingsSection, settingsMenu } from "../src/data/settings-navigation.ts";
 import { colorWithOpacity } from "../src/design/color.ts";
@@ -256,6 +257,19 @@ assert.deepEqual([listedUserTurn.exact, listedUserTurn.prefixes], [[], []], "a h
 assert.deepEqual(userSessionRealtimeChange(userTurnProjection, () => false).prefixes, ["chats"], "an unloaded Chat refreshes the list head; Running admits it with a single Chat read");
 const userSnapshot = userSessionRealtimeChange({ type: "session.updated", spaceId: "unwatched", sessionId: "chat", payload: { session: { id: "chat", spaceId: "unwatched", updatedAt: "2026-10-12T00:00:01Z", latestMessageText: "done", lastMessageAt: "2026-10-12T00:00:01Z" } } }, () => true);
 assert.equal(userSnapshot.session.latestMessageText, "done");
+{
+  const session = { ...userSnapshot.session, initiator: "human", originInitiator: "agent", awaitingInput: { approval: null, asks: { count: 1, expiresAt: null } }, awaitingInputReadAt: userSnapshot.session.updatedAt };
+  const changed = userSessionRealtimeChange({ type: "session.updated", spaceId: session.spaceId, sessionId: session.id, payload: { session, changed: ["awaitingInput"] } }, () => true);
+  assert.deepEqual(changed.exact, ["session:chat:asks", "session:chat:approvals"]);
+  assert.equal(sessionActivity(changed.session, { status: "idle", t }).text, "ask.waiting");
+  assert.deepEqual([sessionInitiatorOf(changed.session), sessionAttribution(changed.session)], ["human", "agent"], "a human reply moves the Chat but keeps the Agent badge");
+  const suspended = userSessionRealtimeChange({ ...userTurnProjection, payload: { turn: { ...userTurnProjection.payload.turn, status: "suspended" } } }, () => true).turn;
+  assert.equal(getSessionStatus(suspended.status), "running");
+  assert.equal(isActiveTurnStatus(suspended.status), true);
+  assert.equal(shouldQueueFollowup([suspended]), true);
+  assert.equal(sessionActivity({ activeTurn: suspended }, { status: "running", t }).text, "ask.waiting");
+  assert.deepEqual(spaceRealtimeChange({ type: "space.runtime.changed", spaceId: "s" }).exact, ["space:s:runtime"]);
+}
 assert.deepEqual(userSessionRealtimeChange({ type: "space.fs.changed", spaceId: "unwatched", payload: {} }, () => false), { exact: [], prefixes: [] }, "user-room handling ignores Space-only events delivered on the shared socket");
 assert.deepEqual(userSessionRealtimeChange({ type: "session.turn.patch", spaceId: "unwatched", sessionId: "chat", payload: {} }, () => false), { exact: [], prefixes: [] }, "assistant stream patches never reach list status");
 assert.throws(() => userSessionRealtimeChange({ ...userTurnProjection, payload: { turn: { id: "turn", status: "bogus" } } }, () => true), /Invalid realtime/);
@@ -388,6 +402,15 @@ mock.timers.reset();
   const input = { spaceId: "space", sessionId: "s", clientMessageId: "m", text: "Sky", model: "image", count: 2 };
   assert.deepEqual((await generate(client, input)).ids, ["a", "b"]);
   assert.deepEqual(requests[0].generation, { model: "image", count: 2, content: [{ type: "text", text: "Sky" }] });
+  const signal = new AbortController().signal;
+  const estimate = await estimateGeneration({ generations: { estimate: (request, options) => {
+    assert.deepEqual(request, { spaceId: "space", ...requests[0].generation });
+    assert.equal(options.signal, signal);
+    return { amountUsd: 0, listAmountUsd: 1 };
+  } } }, input, signal);
+  assert.equal(estimate.amountUsd, 0, "a quota-covered task is not an unknown price");
+  const ask = { id: "ask", sessionId: "s" };
+  assert.deepEqual(await generate({ space: () => ({ prompt: async () => ({ mode: "held", sessionId: "s", ask }) }) }, input), { sessionId: "s", ids: [], ask });
   for (const count of [0, 17, 1.5]) await assert.rejects(generate(client, { ...input, count }));
   assert.equal(requests.length, 1);
   assert.deepEqual(generationTaskIds([{ executionKind: "direct_generation", meta: { generationTaskIds: ["a", "b"] } }, { executionKind: "direct_generation", meta: { generationTaskId: "b" } }]), ["a", "b"]);
@@ -3039,7 +3062,7 @@ const listReducerSource = contextSource.statements.find((statement) => ts.isFunc
 const latestStatusSource = contextSource.statements.find((statement) => ts.isFunctionDeclaration(statement) && statement.name?.text === "updateLatestTurn");
 const reducerHelperSources = ["isListedSession", "preferNewerSession", "mergeSessionItem", "placeRunningSession"].map((name) => contextSource.statements.find((statement) => ts.isFunctionDeclaration(statement) && statement.name?.text === name).getText(contextSource)).join("\n");
 const reduceListSync = new Function("sortByRecent", "reconcileSessionHead", "reconcileLatestTurn", "reconcileTurnStatusPatch", "emptyRunningSessions", "isActiveTurnStatus", "sessionListStatus", "sessionInitiatorOf", "mergeSessionForks", ts.transpileModule(`${latestStatusSource.getText(contextSource)}\n${reducerHelperSources}\n${listReducerSource.getText(contextSource)}\nreturn reducer;`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText)(
-  (rows) => [...rows].sort((left, right) => Date.parse(right.lastMessageAt) - Date.parse(left.lastMessageAt)), reconcileSessionHead, reconcileLatestTurn, reconcileTurnStatusPatch, emptyRunningSessions, (status) => ["queued", "running", "abort_requested"].includes(status), sessionListStatus, sessionInitiatorOf, mergeSessionForks,
+  (rows) => [...rows].sort((left, right) => Date.parse(right.lastMessageAt) - Date.parse(left.lastMessageAt)), reconcileSessionHead, reconcileLatestTurn, reconcileTurnStatusPatch, emptyRunningSessions, isActiveTurnStatus, sessionListStatus, sessionInitiatorOf, mergeSessionForks,
 );
 const listSyncState = {
   sessions: syncRows, sessionsPagesLoaded: 2, sessionsHasMore: true, sessionsCursor: "tail-cursor", sessionsPageBoundary: { lastMessageAt: syncRows.at(-1).lastMessageAt },
@@ -5085,14 +5108,15 @@ function sendHarness({ view = {}, prompt, buildPromptContent = async (text) => [
   const waitForSendHistory = compileCallback(sessionCallbacks.waitForSendHistory, { store, clientRef, translate: (key) => key });
   const watchAcceptedTurn = compileCallback(sessionCallbacks.watchAcceptedTurn, { store, turnClientMessageId: (turn) => turn.meta?.clientMessageId ?? null });
   const nextId = [...ids];
+  const queryClient = new QueryClient();
   const send = compileCallback(sessionCallbacks.sendMessage, {
     stateRef: { get current() { return state; } }, client, translate: (key) => key, newId: () => nextId.shift() ?? `client-${actions.length}`, nextTurnSequence,
     userUuid: "user", userKey: "user", shouldQueueFollowup, recordDebugEvent: () => {}, dispatch, saveMessages, deleteMessages, failedSendMessage,
-    buildPromptContent, attachmentUploads: null, claimAttachmentUpload: () => {}, withFallbackUserContent: (turn) => turn, queryClient: { invalidateQueries: async () => {} },
+    buildPromptContent, attachmentUploads: null, claimAttachmentUpload: () => {}, withFallbackUserContent: (turn) => turn, queryClient, rememberAsk,
     optimisticSend: optimisticSendFn, isLocalSend, isFailedSend, isAwaitingSubmit, lastSendOrderRef: { current: 0 }, sendQueueRef: { current: queue }, sessionLifecycleRef, waitForSendHistory, watchAcceptedTurn, loadLatestWindow,
   });
   const row = (clientMessageId) => state.sessionViews.fixture.messages.find((message) => message.meta?.clientMessageId === clientMessageId);
-  return { send, state, actions, prompts, queue, update, row, readers };
+  return { send, state, actions, prompts, queue, update, row, readers, queryClient };
 }
 const acceptedTurn = (body, sequence, status = "running") => ({ mode: "immediate", turn: queuedFollowup(`accepted-${body.clientMessageId}`, sequence, { status, meta: { clientMessageId: body.clientMessageId } }) });
 for (const busy of [false, true]) {
@@ -5152,6 +5176,29 @@ assert.deepEqual(
   ["hello", "Draft more words", "First line\nsecond", "Ends with space next", "今天天气不错", "你好，世界", "Use 中文", "中文 API", "keep"],
   "dictation keeps the user's line breaks and joins CJK without a space",
 );
+{
+  const ask = { id: "ask", spaceId: "space", sessionId: "fixture", status: "pending", continuation: { status: "pending" } };
+  const harness = sendHarness({ prompt: async () => ({ mode: "held", sessionId: "fixture", ask }) });
+  await harness.send("fixture", "hold this");
+  assert.deepEqual(harness.queryClient.getQueryData(asksKey("fixture")), [ask]);
+  assert.equal(harness.actions.find((action) => action.type === "send-accepted").held, true);
+  assert.equal(harness.actions.some((action) => action.type === "turn-upsert" || action.type === "send-failed"), false);
+  const questions = { confirm: { type: "noul" }, score: { type: "score" }, tools: { type: "choice", multiple: true }, note: { type: "choice" } };
+  const drafts = new Map([["confirm", { picks: [false] }], ["score", { picks: [0] }]]);
+  assert.equal(askAnswers(questions, drafts), null, "every question needs an answer");
+  const picks = togglePick(questions.tools, ["a"], "b");
+  assert.deepEqual(togglePick(questions.tools, picks, "a"), ["b"]);
+  drafts.set("tools", { picks, text: " both " });
+  drafts.set("note", { text: " custom " });
+  const answers = { confirm: { type: "noul", noul: false }, score: { type: "score", score: 0 }, tools: { type: "choices", choices: ["a", "b"], text: "both" }, note: { type: "text", text: "custom" } };
+  assert.deepEqual(askAnswers(questions, drafts), answers);
+  const stalled = { ...ask, status: "answered", answers, continuation: { status: "failed" } };
+  rememberAsk(harness.queryClient, stalled);
+  assert.deepEqual(harness.queryClient.getQueryData(asksKey("fixture")), [stalled]);
+  const retry = { space: () => ({ session: () => ({ answerAsk: (id, value) => { assert.equal(id, ask.id); assert.deepEqual(value, answers); return { ...stalled, continuation: { status: "completed" } }; } }) }) };
+  rememberAsk(harness.queryClient, await resolveAsk(retry, stalled, "retry", new Map()));
+  assert.deepEqual(harness.queryClient.getQueryData(asksKey("fixture")), []);
+}
 {
   // Follow-ups: each send is its own bubble at once; they go out one at a time, each after the previous was accepted.
   const accepts = [];
@@ -5301,6 +5348,8 @@ const reduceQueueFailure = new Function("failedSendMessage", "isFailedSend", "is
   // Each send is confirmed on its own row: accepting one never clears another send's mark.
   const local = (id, extra = {}) => ({ id: `local-${id}`, role: "user", sequence: 9, meta: { optimistic: true, clientMessageId: id, turnSequence: 5, ...extra } });
   const two = { sessionViews: { fixture: { messages: [local("a"), local("b", { awaitingSubmit: true })], turns: [] } } };
+  const held = reduceQueueFailure(two, { type: "send-accepted", sessionId: "fixture", clientMessageId: "a", held: true }).sessionViews.fixture.messages;
+  assert.deepEqual(held.map((message) => message.id), ["local-b"], "a held prompt leaves no phantom Turn or failed send");
   const accepted = reduceQueueFailure(two, { type: "send-accepted", sessionId: "fixture", clientMessageId: "a" }).sessionViews.fixture.messages;
   assert.deepEqual(accepted.map((message) => [message.id, message.meta.optimistic]), [["local-a", undefined], ["local-b", true]], "only the accepted send loses its in-flight mark");
   const submitted = reduceQueueFailure(two, { type: "send-submit", sessionId: "fixture", clientMessageId: "b", turnSequence: 7, queuedFollowup: true }).sessionViews.fixture.messages.find((message) => message.id === "local-b");
@@ -5446,7 +5495,16 @@ assert.equal(reduceQueueFailure({ sessionViews: { fixture: { catchingUp: true } 
   const started = sendNew("space", "hi", [], { onOptimistic: (message) => { pendingNew = message; } });
   assert.deepEqual([pendingNew?.meta.clientMessageId, pendingNew?.meta.optimistic, pendingNew?.sessionId, messageRowKey(pendingNew)], ["client-message", true, "", "1:user"], "the first message of a new Chat is a bubble before any request; it has no Chat id and keys like the Turn that replaces it");
   assert.equal(Object.keys(handoffStore.getState().state.sessionViews).length, 0, "no Chat is invented for it locally");
-  await started;
+  assert.deepEqual(await started, { sessionId: "new-chat", held: false });
+  const askCache = new QueryClient();
+  const held = { id: "q", sessionId: "held-chat", status: "pending" };
+  const sendHeld = compileCallback(sessionCallbacks.sendNewMessage, {
+    ...sendNewScope, queryClient: askCache, rememberAsk,
+    client: { space: () => ({ prompt: async () => ({ mode: "held", sessionId: held.sessionId, ask: held }) }) },
+  });
+  assert.deepEqual(await sendHeld("space", "hi"), { sessionId: "held-chat", held: true });
+  assert.deepEqual(askCache.getQueryData(asksKey("held-chat")), [held]);
+  assert.equal(providerStateRef.current.sessionViews["held-chat"], undefined, "a held first send opens the server Chat without inventing a Turn");
   const mountedView = createSelectionCache().reader((app) => summarizeSessionView(app.state.sessionViews["new-chat"]), sameSessionViewSummary)(handoffStore.getState());
   assert.deepEqual([mountedView.loading, Boolean(mountedView.session), mountedView.historyLoaded, mountedView.messages.length], [false, true, true, 1], "the Chat mounted with the new id paints the seeded turn, not the opening placeholder");
   const opened = [];
@@ -5792,6 +5850,17 @@ for (const notFile of ["#top", "//cdn.example/a.png", "www.example.com/a.png", "
   assert.deepEqual(reads, [], "no read without a client");
 }
 
+{
+  const items = machineSuggestions({ machines: [{ name: "studio", online: false }, { name: "alice/laptop", online: true }] }, "bob", "");
+  assert.deepEqual(items.map((item) => item.id), ["alice/laptop", "bob/studio"]);
+  const inserted = insertSpaceMention("@", { start: 0, end: 1 }, items[1]);
+  assert.equal(inserted.markup, "@[studio](cohub://machines/bob/studio) ");
+  assert.equal(mentionDisplayText(inserted.markup), "@studio ");
+  for (const address of ["a/b/c", "bob/Studio", "bob/", "studio?x=1"]) {
+    const invalid = `@[x](cohub://machines/${address})`;
+    assert.equal(mentionDisplayText(invalid), invalid);
+  }
+}
 // Composer @Space mentions: drafts keep server-parsed markup while the input shows `@Label`.
 {
   const spaceId = "f7000115-55d8-4d97-a0e4-d2a55b6ffa41";
@@ -6105,6 +6174,9 @@ assert.equal(canUseRuntimeHarness(claudeRuntime, "workbuddy"), false);
 assert.equal(canUseRuntimeHarness({ ...claudeRuntime, online: false }, "claude"), false);
 const harnessView = (status) => harnessOptions(status).map(({ harness, availability }) => `${harness}:${availability}`);
 const pickerRuntime = { kind: "local", online: true, capabilities: { harnesses: ["codex", "claude"], models: [] } };
+assert.deepEqual(harnessView({ ...pickerRuntime, machine: { os: "linux", online: true }, capabilities: null }), ["cohub:ready"]);
+assert.equal(canUseRuntimeHarness({ ...pickerRuntime, machine: { os: "linux", online: false } }, "codex"), false, "an offline machine cannot use a stale Harness catalog");
+assert.equal(canUseRuntimeHarness({ ...pickerRuntime, machine: { os: "linux", online: true } }, "codex"), true);
 assert.deepEqual(harnessView(pickerRuntime), ["cohub:ready", "codex:ready", "claude:ready", "pi:missing", "workbuddy:missing", "cursor:missing", "antigravity:missing"]);
 // Cached capabilities of an offline Runtime are not connected harnesses.
 assert.deepEqual(harnessView({ ...pickerRuntime, online: false }), ["cohub:ready", "pi:offline", "codex:offline", "claude:offline", "workbuddy:offline", "cursor:offline", "antigravity:offline"]);
@@ -6965,6 +7037,7 @@ assert.equal(await relay.relayToBot(client, { spaceId: "bot", sessionId: "work",
   for (const event of ["claimed", "received", "delivered", "refunded"]) {
     assert.deepEqual(inboxCopy(item("gift", { kind: "gift", payload: { event, amountUsd: 5, message: "Thanks!" } }), t), { title: `inbox.gift.${event}{"amount":"$5.00"}`, body: "Thanks!" });
   }
+  assert.deepEqual(inboxCopy(item("q", { kind: "input.requested", payload: { held: true, sessionTitle: "Plan", title: "Proceed?" } }), t), { title: "ask.held", body: "Plan · Proceed?" });
   assert.equal(inboxCopy(item("u", { kind: "future.kind" }), t), null, "a kind this build cannot word has no copy");
   assert.deepEqual(inboxTarget({ spaceId: "space", sessionId: "chat-a" }), { kind: "chat", sessionId: "chat-a", spaceId: "space" });
   assert.deepEqual(inboxTarget({ spaceId: "space", sessionId: null }), { kind: "space", spaceId: "space" });

@@ -140,9 +140,15 @@ export function inboxCopy(notice: Notice, t: Translate): { title: string; body: 
     return { title: t(`inbox.gift.${event}`, { amount: formatUsd(amountUsd) }), body: message?.trim() ?? "" };
   }
   const where = mentionDisplayText(notice.payload.sessionTitle || notice.payload.spaceTitle || "").replace(/\s+/g, " ").trim();
+  if (notice.kind === "input.requested") return {
+    title: t(notice.payload.held ? "ask.held" : "ask.waiting"),
+    body: [where, notice.payload.title?.trim()].filter(Boolean).join(" · "),
+  };
   const body = markdownPlainText(mentionDisplayText(notice.payload.preview ?? "")).replace(/\s+/g, " ").trim();
   if (notice.kind === "mention") {
     const actor = notice.actors[0]?.displayName || t("inbox.someone");
+    const machine = notice.payload.machine;
+    if (machine) return { title: t("inbox.machineShared", { actor, machine }), body: "" };
     const provider = notice.payload.byokProvider;
     if (provider) return { title: t("inbox.byokShared", { actor, provider }), body: "" };
     return { title: where ? t("inbox.mentionedIn", { actor, where }) : t("inbox.mentioned", { actor }), body };

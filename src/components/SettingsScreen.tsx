@@ -473,6 +473,7 @@ const NOTIFICATION_KIND_ROWS = [
 	{ kind: "mention", icon: "user", title: "settings.notifications.kind.mention", detail: "settings.notifications.kind.mention.detail" },
 	{ kind: "gift", icon: "gift", title: "settings.notifications.kind.gift", detail: "settings.notifications.kind.gift.detail" },
 	{ kind: "turn.finished", icon: "check-circle", title: "settings.notifications.kind.turnFinished", detail: "settings.notifications.kind.turnFinished.detail" },
+	{ kind: "input.requested", icon: "bell", title: "ask.title", detail: "ask.notification" },
 ] as const;
 
 /** Which kinds reach the inbox, and email when the server sends it; push stays with the device rows below. */
@@ -491,7 +492,7 @@ function NotificationPreferencesGroups({ onNotice }: { onNotice: (notice: { titl
 	return <>
 		{channels.map((channel, index) => (
 			<SettingsGroup key={channel} label={t(`settings.notifications.channel.${channel}`)} footer={index === channels.length - 1 ? t("settings.notifications.kinds.footer") : undefined}>
-				{NOTIFICATION_KIND_ROWS.map((row, rowIndex) => (
+				{NOTIFICATION_KIND_ROWS.map((row, rowIndex) => preferences.kinds[row.kind] && (
 					<SettingsRow key={row.kind} icon={row.icon} title={t(row.title)} value={t(row.detail)} last={rowIndex === NOTIFICATION_KIND_ROWS.length - 1}>
 						<AppSwitch
 							accessibilityLabel={`${t(`settings.notifications.channel.${channel}`)}, ${t(row.title)}`}

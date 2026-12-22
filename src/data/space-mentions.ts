@@ -1,3 +1,4 @@
+import { MACHINE_NAME_PATTERN, type MachineDiscovery } from "@neta-art/cohub";
 import type { SpaceListSpace } from "./space-list";
 import type { RemoteSpaceSearchHit } from "./session-search";
 
@@ -10,7 +11,7 @@ import type { RemoteSpaceSearchHit } from "./session-search";
 
 export type TextSelection = { start: number; end: number };
 export type SpaceMentionTrigger = { start: number; end: number; query: string };
-export type ComposerSuggestion = SpaceMentionSuggestion | { kind: "users" | "connections"; id: string; name: string; description: string | null; avatarUrl: string | null };
+export type ComposerSuggestion = SpaceMentionSuggestion | { kind: "users" | "connections" | "machines"; id: string; name: string; description: string | null; avatarUrl: string | null; online?: boolean };
 export type SpaceMentionSuggestion = { spaceId: string; name: string | null; description: string | null; avatarUrl: string | null };
 
 export type CohubResourceLink =
@@ -22,14 +23,14 @@ type ComposerSegment = { mention: boolean; markup: string; display: string };
 
 const TRIGGER_SCAN_LIMIT = 96;
 const SUGGESTION_LIMIT = 50;
-const MENTION_PATTERN = /@\[([^\]\n]+)\]\((cohub:\/\/(?:spaces|apps|users|connections)\/[^\s)]+)\)/g;
+const MENTION_PATTERN = /@\[([^\]\n]+)\]\((cohub:\/\/(?:spaces|apps|users|connections|machines)\/[^\s)]+)\)/g;
 const BOUNDARY_CHARS = "\\s([{<:,;!?，。！？、；：";
 const BOUNDARY = new RegExp(`[${BOUNDARY_CHARS}]`);
 const UUID = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
 const USER_URI = new RegExp(`^cohub://users/${UUID}$`);
 const USERNAME = /^(?!-)(?!.*--)[a-z0-9-]{1,39}(?<!-)$/;
 const SLUG = /^[a-z0-9](?:[a-z0-9_-]{0,78}[a-z0-9])?$/;
-// Keep in sync with message-links.ts; both modules stay import-free for the workflow checks.
+// Keep in sync with message-links.ts.
 export const COHUB_WEB_ORIGIN_SOURCE = "(?:https?:\\/\\/(?:dev\\.|www\\.)?cohub\\.(?:live|run)|https?:\\/\\/localhost(?::\\d+)?)";
 const PATH_END = "(?![a-zA-Z0-9_%/-]|\\.[a-zA-Z0-9])";
 const SPACE_PATH = `\\/spaces\\/(${UUID})(?:\\/sessions\\/(${UUID}))?(?:[?#][^\\s)\\]]*)?${PATH_END}`;
@@ -52,7 +53,22 @@ function appIdentity(username: string, spaceSlug: string, appSlug: string) {
   return USERNAME.test(user) && SLUG.test(space) && SLUG.test(app) ? { username: user, spaceSlug: space, appSlug: app } : null;
 }
 
+function isMachineAddress(address: string): boolean {
+  const [name, owner, ...extra] = address.split("/").reverse();
+  return extra.length === 0 && MACHINE_NAME_PATTERN.test(name) && (owner === undefined || USERNAME.test(owner));
+}
+
+export function machineSuggestions(data: MachineDiscovery, username: string | null, query: string): ComposerSuggestion[] {
+  const search = query.trim().toLowerCase();
+  return data.machines.flatMap(({ name, online }) => {
+    const id = username && !name.includes("/") ? `${username}/${name}` : name;
+    return isMachineAddress(id) && id.includes(search) ? [{ id, name, online }] : [];
+  }).sort((a, b) => Number(b.online) - Number(a.online) || a.name.localeCompare(b.name))
+    .slice(0, SUGGESTION_LIMIT).map(({ id, name, online }) => ({ kind: "machines", id, name, online, description: null, avatarUrl: null }));
+}
+
 function isMentionUri(uri: string) {
+  if (uri.startsWith("cohub://machines/")) return isMachineAddress(uri.slice("cohub://machines/".length));
   if (uri.startsWith("cohub://connections/")) return /^[A-Za-z0-9_-]{1,128}$/.test(uri.slice("cohub://connections/".length));
   if (uri.startsWith("cohub://users/")) return USER_URI.test(uri);
   if (uri.startsWith("cohub://spaces/")) {
@@ -246,7 +262,7 @@ export function insertSpaceMention(markup: string, trigger: SpaceMentionTrigger,
   const rest = markup.slice(end);
   const spacer = /^\s/.test(rest) ? "" : " ";
   const mention = "kind" in space
-    ? `@[${mentionLabel(space.name) || space.id}](cohub://${space.kind}/${encodeURIComponent(space.id)})`
+    ? `@[${mentionLabel(space.name) || space.id}](cohub://${space.kind}/${space.kind === "machines" ? space.id : encodeURIComponent(space.id)})`
     : buildSpaceMentionMarkdown(space);
   const head = `${markup.slice(0, start)}${mention}${spacer}`;
   // The caret always lands after one space, reusing whitespace that follows.

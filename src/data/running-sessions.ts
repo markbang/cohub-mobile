@@ -1,4 +1,5 @@
 import type { CohubClient, SessionInitiator, UserSessionListItem } from "@neta-art/cohub";
+import { isActiveTurnStatus } from "./chat-stream";
 
 export type RunningSessionsSnapshot = {
   sessions: UserSessionListItem[];
@@ -49,7 +50,7 @@ export async function loadRunningSessions(
           throw new Error("Invalid Chat record during Running discovery. Refresh Chats and retry.");
         }
         // Missing projection is not an empty result. Do not claim a complete Running list.
-        if (session.activeTurn === undefined || (session.activeTurn !== null && (!session.activeTurn.id || !["queued", "running", "abort_requested"].includes(session.activeTurn.status)))) {
+        if (session.activeTurn === undefined || (session.activeTurn !== null && (!session.activeTurn.id || !isActiveTurnStatus(session.activeTurn.status)))) {
           throw new Error("The server did not return valid activeTurn state. Update the Cohub server to enable account-wide Running discovery.");
         }
         const previous = sessions.get(session.id);

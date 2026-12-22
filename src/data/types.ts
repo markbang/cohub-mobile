@@ -34,11 +34,7 @@ export type ChatModelSelection = {
 
 export type ChatModelCatalogItem = ModelCatalogEntry;
 
-export type NewChatMessageResult = {
-  session: SessionRecord;
-  turn: SessionTurnRecord;
-  message: MessageRecord;
-};
+export type NewChatMessageResult = { sessionId: string; held: boolean };
 
 export type StreamView = {
   status: "pending" | "streaming" | "completed" | "failed" | "interrupted";

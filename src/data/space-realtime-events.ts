@@ -39,6 +39,14 @@ export function spaceRealtimeChange(event: SpaceRealtimeEvent): SpaceChange {
         if (value !== null && (typeof value !== "string" || ((key === "lastMessageAt" || key === "archivedAt") && !Number.isFinite(Date.parse(value))))) throw new Error("Invalid realtime Chat metadata. Reopen the Space to retry.");
         metadata[key] = value;
       }
+      for (const key of ["initiator", "originInitiator"] as const) {
+        const value = session[key];
+        if (value === "human" || value === "agent" || value === "automation") metadata[key] = value;
+      }
+      if (session.awaitingInput !== undefined && session.awaitingInputReadAt && Number.isFinite(Date.parse(session.awaitingInputReadAt))) {
+        metadata.awaitingInput = session.awaitingInput;
+        metadata.awaitingInputReadAt = session.awaitingInputReadAt;
+      }
       change.session = metadata;
       break;
     }
@@ -46,7 +54,7 @@ export function spaceRealtimeChange(event: SpaceRealtimeEvent): SpaceChange {
     case "session.turn.updated":
     case "session.turn.finalized": {
       const turn = event.payload.turn as (Partial<LatestSessionTurn> & { sessionId?: string }) | undefined;
-      if (typeof event.sessionId !== "string" || !event.sessionId || typeof turn?.id !== "string" || !turn.id || (turn.sessionId !== undefined && turn.sessionId !== event.sessionId) || (turn.sequence !== undefined && (!Number.isSafeInteger(turn.sequence) || turn.sequence < 1)) || (turn.status !== undefined && !["queued", "running", "abort_requested", "completed", "failed", "interrupted", "merged", "cancelled"].includes(turn.status)) || (turn.updatedAt !== undefined && (typeof turn.updatedAt !== "string" || !Number.isFinite(Date.parse(turn.updatedAt))))) throw new Error("Invalid realtime Chat status. Reopen the Space to retry.");
+      if (typeof event.sessionId !== "string" || !event.sessionId || typeof turn?.id !== "string" || !turn.id || (turn.sessionId !== undefined && turn.sessionId !== event.sessionId) || (turn.sequence !== undefined && (!Number.isSafeInteger(turn.sequence) || turn.sequence < 1)) || (turn.status !== undefined && !["queued", "running", "abort_requested", "suspended", "completed", "failed", "interrupted", "merged", "cancelled"].includes(turn.status)) || (turn.updatedAt !== undefined && (typeof turn.updatedAt !== "string" || !Number.isFinite(Date.parse(turn.updatedAt))))) throw new Error("Invalid realtime Chat status. Reopen the Space to retry.");
       change.sessionId = event.sessionId;
       // The payload narrows to the reported fields; the row falls back to its preview otherwise.
       change.turn = {
@@ -66,6 +74,9 @@ export function spaceRealtimeChange(event: SpaceRealtimeEvent): SpaceChange {
     }
     case "space.fs.changed":
       change.prefixes.push(`space:${spaceId}:files:`);
+      break;
+    case "space.runtime.changed":
+      change.exact.push(`space:${spaceId}:runtime`);
       break;
     case "space.workspace_usage.updated":
       change.exact.push(`space:${spaceId}:settings:usage`);
@@ -116,5 +127,7 @@ export function userSessionRealtimeChange(event: SpaceRealtimeEvent, isListed: (
   if (!USER_SESSION_EVENT_TYPES.has(event.type)) return { exact: [], prefixes: [] };
   const change = spaceRealtimeChange(event);
   if (!change.sessionId) return change;
-  return { ...change, exact: [], prefixes: isListed(change.sessionId) ? [] : ["chats"] };
+  const inputChanged = event.type === "session.updated" && Array.isArray(event.payload.changed) && event.payload.changed.includes("awaitingInput");
+  const exact = inputChanged ? [`session:${change.sessionId}:asks`, `session:${change.sessionId}:approvals`] : [];
+  return { ...change, exact, prefixes: isListed(change.sessionId) ? [] : ["chats"] };
 }

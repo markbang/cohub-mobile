@@ -207,6 +207,7 @@ export function getSessionStatus(value: string | null | undefined): SessionStatu
   switch (value) {
     case "queued":
     case "abort_requested":
+    case "suspended":
     case "running":
       return "running";
     case "completed":

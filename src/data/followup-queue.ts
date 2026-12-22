@@ -1,8 +1,13 @@
 import type { CohubClient, MessageRecord, SessionTurnRecord } from "@neta-art/cohub";
+import { isActiveTurnStatus } from "./chat-stream";
 import type { StreamView } from "./types";
 
+function holdsQueue(turn: SessionTurnRecord): boolean {
+  return turn.status !== "queued" && isActiveTurnStatus(turn.status);
+}
+
 export function shouldQueueFollowup(turns: readonly SessionTurnRecord[], stream: StreamView | null | undefined): boolean {
-  return turns.some((turn) => turn.status === "running" || turn.status === "abort_requested")
+  return turns.some(holdsQueue)
     || stream?.status === "pending" || stream?.status === "streaming";
 }
 
@@ -51,7 +56,7 @@ export function isQueuedMessageTurn(turn: Pick<SessionTurnRecord, "status" | "in
 
 /** Server-side follow-ups and steers waiting for the running turn, excluding the turn currently streaming. */
 export function queuedFollowupTurns(turns: readonly SessionTurnRecord[], activeTurnId: string | null | undefined) {
-  const active = turns.find((turn) => turn.id === activeTurnId && (turn.status === "queued" || turn.status === "running" || turn.status === "abort_requested")) ?? turns.find((turn) => turn.status === "running" || turn.status === "abort_requested");
+  const active = turns.find((turn) => turn.id === activeTurnId && isActiveTurnStatus(turn.status)) ?? turns.find(holdsQueue);
   if (!active) return [];
   return turns
     .filter((turn) => isQueuedMessageTurn(turn) && turn.id !== active.id)

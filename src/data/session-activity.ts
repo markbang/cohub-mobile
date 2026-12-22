@@ -1,4 +1,4 @@
-import type { UserSessionListItem } from "@neta-art/cohub";
+import { sessionAwaitingInput, type UserSessionListItem } from "@neta-art/cohub";
 import type { LatestSessionTurn, SessionStatus } from "./session-status";
 import type { Translate } from "@/src/i18n/core";
 import type { StreamView } from "./types";
@@ -32,9 +32,12 @@ function formatElapsed(elapsedMs: number, t: Translate) {
  * The second-line state for a Chat row. A live or unsettled Turn outranks the
  * preview, which can be empty while tool-call messages are the latest write.
  */
-export function sessionActivity(session: Pick<UserSessionListItem, "activeTurn" | "lastTurnIssue">, options: ActivityOptions): SessionActivity | null {
+export function sessionActivity(session: Pick<UserSessionListItem, "activeTurn" | "lastTurnIssue" | "awaitingInput">, options: ActivityOptions): SessionActivity | null {
   const { status, t } = options;
 
+  const input = sessionAwaitingInput(session, options.now);
+  if (input === "approval") return { text: t("runtime.approval.waiting"), tone: "muted" };
+  if (input === "ask" || session.activeTurn?.status === "suspended" || (status === "running" && options.latestTurn?.status === "suspended")) return { text: t("ask.waiting"), tone: "muted" };
   if (status === "running") {
     const active = session.activeTurn;
     if (active?.status === "queued") return { text: t("ui.status.queued"), tone: "muted" };

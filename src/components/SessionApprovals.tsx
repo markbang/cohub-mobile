@@ -51,6 +51,8 @@ export function SessionApprovals({ client, spaceId, sessionId, running, harnessO
   const approval = approvals[index]!;
   const title = t(approval.kind === "command" ? "runtime.approval.command" : "runtime.approval.fileChange", { harness: harnessLabel(harnessOf(approval.turnId)) });
 
+  const scope = approval.remembers;
+  const remembered = scope ? [...(scope.rules ?? []), ...(scope.directories ?? []), ...(scope.edits ? [t("runtime.approval.edits")] : [])] : [];
   const decide = async (approval: SessionApproval, decision: ApprovalDecision) => {
     if (!client || deciding) return;
     setDeciding(approval.id);
@@ -80,6 +82,7 @@ export function SessionApprovals({ client, spaceId, sessionId, running, harnessO
       {approval.command ? <ScrollView style={{ maxHeight: 96 }} className="rounded-sm bg-surface px-2.5 py-1.5"><Text selectable className="text-code text-fg-secondary" style={MONO}>{approval.command}</Text></ScrollView> : null}
       {approval.paths?.length ? <ScrollView style={{ maxHeight: 72 }}>{approval.paths.map((path) => <Text key={path} selectable numberOfLines={1} ellipsizeMode="middle" className="text-code text-fg-secondary" style={MONO}>{path}</Text>)}</ScrollView> : null}
       {approval.reason || approval.cwd ? <Text selectable className="text-caption text-fg-muted">{[approval.reason, approval.cwd].filter(Boolean).join(" · ")}</Text> : null}
+      {remembered.length ? <ScrollView style={{ maxHeight: 96 }}><Text selectable className="text-caption text-fg-secondary">{t("runtime.approval.remembers", { scope: remembered.join("\n") })}</Text></ScrollView> : null}
       {query.data?.canDecide
         ? <View className="flex-row flex-wrap gap-2">{approval.decisions.map((decision) => <PrimaryButton key={decision} label={t(DECISIONS[decision].label)} variant={DECISIONS[decision].variant} loading={deciding === approval.id && decision === "accept"} disabled={deciding !== null} onPress={() => void decide(approval, decision)} className="min-h-11 px-3" />)}</View>
         : <Text accessibilityRole="text" className="text-caption text-fg-muted">{t("runtime.approval.waiting")}</Text>}

@@ -31,6 +31,7 @@ function statusTone(
 	if (
 		status === "running" ||
 		status === "queued" ||
+		status === "suspended" ||
 		status === "abort_requested"
 	)
 		return "warning";
@@ -42,6 +43,7 @@ function statusLabel(status: SessionTurnIndexItem["status"], t: Translate) {
 	if (status === "completed") return t("ui.status.done");
 	if (status === "failed") return t("ui.status.failed");
 	if (status === "running") return t("ui.status.running");
+	if (status === "suspended") return t("ask.waiting");
 	if (status === "queued") return t("ui.status.queued");
 	if (status === "interrupted" || status === "cancelled") return t("ui.status.stopped");
 	return status;

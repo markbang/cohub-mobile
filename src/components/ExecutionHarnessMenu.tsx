@@ -36,7 +36,7 @@ function executionSections({ approval, fast }: LocalExecutionMenu, t: Translate)
  * with their availability, the current one checked, and a retry while the device is offline.
  */
 export function harnessMenuSections({ value, status, t, locale = "en", onSelect, onRefresh, execution = {} }: { value: RuntimeHarness; status: SpaceRuntimeStatus | null; t: Translate; locale?: string; onSelect: (harness: RuntimeHarness) => void; onRefresh: () => void; execution?: LocalExecutionMenu }): NativeMenuSection[] {
-  const online = status?.kind === "local" && status.online;
+  const online = status?.kind === "local" && status.online && status.machine?.online !== false;
   const [cloud, ...local] = harnessOptions(status);
   const item = ({ harness, availability }: (typeof local)[number]) => {
     const limitsDetail = harness !== "cohub" && availability === "ready"
@@ -46,7 +46,7 @@ export function harnessMenuSections({ value, status, t, locale = "en", onSelect,
       icon: "check" as const,
       title: harnessLabel(harness),
       detail: harness === "cohub"
-        ? t("runtime.cloudExecution")
+        ? status?.machine ? `${status.machine.os} · ${t(status.machine.online ? "runtime.online" : "runtime.offline")}` : t("runtime.cloudExecution")
         : availability === "missing"
           ? t("runtime.harness.notInstalled")
           : limitsDetail ?? undefined,
@@ -55,6 +55,7 @@ export function harnessMenuSections({ value, status, t, locale = "en", onSelect,
       onPress: () => onSelect(harness),
     };
   };
+  if (!local.length) return [{ actions: [item(cloud)] }];
   return [
     { actions: [item(cloud)] },
     { title: online ? t("runtime.localExecution") : `${t("runtime.localExecution")} · ${t("runtime.offline")}`, actions: [
@@ -86,13 +87,13 @@ export function HarnessPicker({
 }) {
   const { t } = useTranslation();
   const localSpace = status?.kind === "local";
-  const online = localSpace && status.online;
+  const online = localSpace && status.online && status.machine?.online !== false;
   const options = useMemo(() => harnessOptions(status), [status]);
   const selectedLimits = useMemo(() => usageLimitsForHarness(status, value), [status, value]);
 
   return <MenuPresence open={open}><ComposerMenu anchorRef={anchorRef} title={t("runtime.harness.title")} onClose={onClose} preferredWidth={300} testID="chat-harness-selector-menu">
       <View className="px-4 pt-3 pb-2">
-        <Text className="text-caption text-fg-muted">{t("runtime.harness.title")}</Text>
+        <Text className="text-caption text-fg-muted">{status?.machine ? `${status.machine.os} · ${t(status.machine.online ? "runtime.online" : "runtime.offline")}` : t("runtime.harness.title")}</Text>
       </View>
       <ScrollView contentContainerStyle={{ padding: 6 }}>
         {options.map(({ harness, availability }, index) => {

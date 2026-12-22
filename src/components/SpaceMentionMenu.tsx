@@ -10,7 +10,7 @@ import { popover } from "@/src/motion";
 /** Non-modal so the composer keeps focus and the keyboard while the query is typed. */
 export function SpaceMentionMenu({ menu, onSelect, onDismiss, style }: { menu: SpaceMentionMenuState; onSelect: (item: ComposerSuggestion) => void; onDismiss: () => void; style?: ViewStyle }) {
   const { t } = useTranslation();
-  const tabs = ["spaces", "connections", ...(menu.hasSpace ? ["users" as const] : [])] as const;
+  const tabs = ["spaces", "connections", ...(menu.hasSpace ? ["users" as const] : []), "machines"] as const;
   // Grows up out of the composer it sits on.
   return <PopoverSurface origin={["50%", "100%", 0]} fromScale={popover.typingFromScale} testID="space-mention-menu" accessibilityLabel={t("mentions.title")} panel style={style}>
     <View className="flex-row items-center gap-2 pl-4 pr-1 py-1">
@@ -33,11 +33,12 @@ export function SpaceMentionMenu({ menu, onSelect, onDismiss, style }: { menu: S
     </View> : <ScrollView style={styles.list} keyboardShouldPersistTaps="always" keyboardDismissMode="none">
       {menu.items.map((item) => {
         const name = item.name ?? displaySpaceName(null);
+        const description = "kind" in item && item.kind === "machines" ? t(item.online ? "runtime.online" : "runtime.offline") : item.description;
         return <Pressable key={"kind" in item ? item.id : item.spaceId} accessibilityRole="button" accessibilityLabel={t("mentions.select", { name })} onPress={() => onSelect(item)} className="min-h-13 flex-row items-center gap-3 px-3 py-2 active:opacity-70">
           <Avatar name={name} uri={item.avatarUrl} size={36} />
           <View className="flex-1 min-w-0">
             <Text numberOfLines={1} className="text-body font-semibold text-fg">{name}</Text>
-            {item.description ? <Text numberOfLines={1} className="mt-px text-caption text-fg-muted">{item.description}</Text> : null}
+            {description ? <Text numberOfLines={1} className="mt-px text-caption text-fg-muted">{description}</Text> : null}
           </View>
         </Pressable>;
       })}
