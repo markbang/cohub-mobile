@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.3.21](https://github.com/markbang/cohub-mobile/compare/v2.3.20...v2.3.21) (2026-12-22)
+
+
+### Features
+
+* support Cohub chat questions, machine mentions and generation estimates ([265834f](https://github.com/markbang/cohub-mobile/commit/265834fc4a7ab24f026ab2502f8febc0e612e64c))
+
 ## [2.3.20](https://github.com/markbang/cohub-mobile/compare/v2.3.19...v2.3.20) (2026-12-20)
 
 
