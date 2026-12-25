@@ -18,6 +18,7 @@
       ],
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false,
+        "NSLocalNetworkUsageDescription": "Cohub connects directly to your computer to show and control its screen.",
         "NSCameraUsageDescription": "Cohub uses the camera to attach references to a Chat, and lets Works you approve use it.",
         "NSMicrophoneUsageDescription": "Cohub uses the microphone for voice input, and lets Works you approve use it.",
         "NSLocationWhenInUseUsageDescription": "Cohub lets Works you approve use your location while you have them open.",
