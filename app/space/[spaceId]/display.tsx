@@ -2,8 +2,9 @@ import type { DisplayInfo, DisplayInputEvent } from "@neta-art/cohub";
 import * as Clipboard from "expo-clipboard";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { Pressable, ScrollView, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { DisplayTextEntry } from "@/src/components/DisplayTextEntry";
 import { RemoteDisplay } from "@/src/components/RemoteDisplay";
 import { useToast } from "@/src/components/Toast";
 import { useAppActions } from "@/src/data/context";
@@ -14,7 +15,7 @@ import { useDisplayFrames, type DisplayFrameError } from "@/src/data/use-display
 import { useTranslation, type Translate, type TranslationKey } from "@/src/i18n";
 import { isAppActive, subscribeAppActive } from "@/src/platform/app-lifecycle";
 import { haptics } from "@/src/platform/haptics";
-import { FIELD_INPUT_CLASS, IconButton, LoadingState, PrimaryButton, Screen, Segmented, TopBar } from "@/src/ui";
+import { IconButton, LoadingState, PrimaryButton, Screen, Segmented, TopBar } from "@/src/ui";
 import { useScreenVisible } from "@/src/ui/pane";
 
 type Params = { spaceId?: string; displayId?: string };
@@ -70,6 +71,9 @@ export default function DisplayScreen() {
   const [quality, setQuality] = useState<DisplayQuality>("balanced");
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [modifiers, setModifiers] = useState<DisplayModifier[]>([]);
+  const [zoomed, setZoomed] = useState(false);
+  const [interacted, setInteracted] = useState(false);
+  const controls = useRef<{ reset: () => void } | null>(null);
 
   const frames = useDisplayFrames({ client, spaceId, displayId, quality, enabled: visible && active && Boolean(displayId) && display?.capture !== false && !gone });
   const controllable = Boolean(display?.input) && !display?.needs?.includes("accessibility");
@@ -97,9 +101,10 @@ export default function DisplayScreen() {
   }, [client, displayId, kick, spaceId, t, toast]);
 
   const send = useCallback((events: DisplayInputEvent[]) => {
+    setInteracted(true);
     noteInput();
     queue.current?.push(events);
-  }, [noteInput]);
+  }, [noteInput, setInteracted]);
 
   const pressKey = (key: string) => {
     haptics.selection();
@@ -130,8 +135,15 @@ export default function DisplayScreen() {
   const platformLabels = MODIFIER_LABELS[display?.platform === "macos" || display?.platform === "windows" ? display.platform : "other"];
   const modifierOrder: DisplayModifier[] = display?.platform === "macos" ? ["Meta", "Control", "Alt", "Shift"] : ["Control", "Alt", "Meta", "Shift"];
 
+  const hint = !interacted && controllable && frames.frame && !frames.error && !keyboardOpen ? t(mode === "touch" ? "display.hint.touch" : "display.hint.trackpad") : null;
+
   return <Screen keyboard>
-    <TopBar title={title} subtitle={subtitle} onBack={() => router.back()} />
+    <TopBar
+      title={title}
+      subtitle={subtitle}
+      onBack={() => router.back()}
+      actions={<IconButton name="zoom-out" label={t("display.fit")} disabled={!zoomed} onPress={() => controls.current?.reset()} />}
+    />
     {notice ? <Text className="px-4 py-2 text-caption text-fg-muted">{notice}</Text> : null}
     <View className="flex-1">
       {display && display.capture !== false ? <RemoteDisplay
@@ -145,7 +157,12 @@ export default function DisplayScreen() {
         onModifiersUsed={() => setModifiers([])}
         send={send}
         accessibilityLabel={t("display.surface")}
+        onZoomChange={setZoomed}
+        controlsRef={controls}
       /> : null}
+      {hint ? <View pointerEvents="none" className="absolute inset-x-3 top-3 items-center">
+        <View className="rounded-full bg-surface px-3 py-1.5"><Text className="text-caption text-fg-muted">{hint}</Text></View>
+      </View> : null}
       <Overlay
         loading={!frames.frame && !frames.error && !gone && display?.capture !== false}
         error={gone ? { code: "display_not_found", message: "", fatal: true } : display?.capture === false ? { code: "display_unsupported", message: "", fatal: true } : displaysQuery.error && !display ? { code: null, message: displaysQuery.error.message, fatal: true } : frames.error}
@@ -159,7 +176,7 @@ export default function DisplayScreen() {
         <View className="w-px self-stretch bg-border mx-1" />
         {KEYS.map((item) => <KeyChip key={item.key} label={item.label} accessibilityLabel={item.a11y ? t(item.a11y) : item.label} onPress={() => pressKey(item.key)} />)}
       </ScrollView>
-      <TypeField placeholder={t("display.typePlaceholder")} sendLabel={t("display.typeSend")} onText={typeText} onKey={pressKey} />
+      <DisplayTextEntry placeholder={t("display.typePlaceholder")} sendLabel={t("display.typeSend")} onText={typeText} onKey={pressKey} />
     </View> : null}
     <View className="flex-row items-center gap-2 border-t border-border bg-background px-3 pt-2" style={{ paddingBottom: keyboardOpen ? 8 : Math.max(insets.bottom, 8) }}>
       <Segmented<DisplayTouchMode>
@@ -179,7 +196,7 @@ export default function DisplayScreen() {
         <Text className="text-caption font-medium text-fg">{t(`display.quality.${quality}`)}</Text>
       </Pressable>
       <IconButton name="copy" label={t("display.paste")} disabled={!controllable} onPress={() => void paste()} />
-      <IconButton name="type" label={t("display.keyboard")} tone={keyboardOpen ? "active" : "default"} disabled={!controllable} onPress={() => setKeyboardOpen((open) => !open)} />
+      <IconButton name="type" label={t("display.keyboard")} tone={keyboardOpen ? "active" : "default"} disabled={!controllable} onPress={() => { setInteracted(true); setKeyboardOpen((open) => !open); }} />
     </View>
   </Screen>;
 }
@@ -233,34 +250,4 @@ function KeyChip({ label, accessibilityLabel, active = false, onPress }: { label
   >
     <Text className={`text-subhead font-medium ${active ? "text-accent" : "text-fg"}`}>{label}</Text>
   </Pressable>;
-}
-
-/**
- * Text is sent as a whole on Return, so an input method's composition (pinyin, kana) never reaches
- * the computer half-typed. Return or Backspace on an empty field press those keys on the computer.
- */
-function TypeField({ placeholder, sendLabel, onText, onKey }: { placeholder: string; sendLabel: string; onText: (text: string) => void; onKey: (key: string) => void }) {
-  const [draft, setDraft] = useState("");
-  const submit = () => {
-    if (draft) {
-      onText(draft);
-      setDraft("");
-    } else onKey("Enter");
-  };
-  return <View className="flex-row items-center gap-2 px-3 pb-2">
-    <TextInput
-      autoFocus
-      value={draft}
-      onChangeText={setDraft}
-      placeholder={placeholder}
-      autoCapitalize="none"
-      autoCorrect={false}
-      returnKeyType="send"
-      submitBehavior="submit"
-      onSubmitEditing={submit}
-      onKeyPress={(event) => { if (event.nativeEvent.key === "Backspace" && !draft) onKey("Backspace"); }}
-      className={`${FIELD_INPUT_CLASS} flex-1`}
-    />
-    <IconButton name="arrow-up" label={sendLabel} tone="accent" onPress={submit} />
-  </View>;
 }

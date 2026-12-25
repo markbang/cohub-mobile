@@ -29,9 +29,12 @@ export const settingsMenu = [
     { labelKey: "profile.language.title", icon: "globe", href: "/language" },
     { labelKey: "settings.browser.title", icon: "external-link", href: "/settings/browser" },
   ] },
-  { labelKey: "settings.group.workspace", items: (["apps", "schedules", "byok", "notifications", "channels", "rules"] as const).map((section) => ({
-    ...settingsSections[section], href: `/settings/${section}` as const,
-  })) },
+  { labelKey: "settings.group.workspace", items: [
+    { labelKey: "machines.title", icon: "monitor", href: "/machines" },
+    ...(["apps", "schedules", "byok", "notifications", "channels", "rules"] as const).map((section) => ({
+      ...settingsSections[section], href: `/settings/${section}` as const,
+    })),
+  ] },
   { labelKey: "settings.group.app", items: [
     { labelKey: "settings.storage.title", icon: "database", href: "/settings/storage" },
     { labelKey: "profile.about.title", icon: "info", href: "/about" },

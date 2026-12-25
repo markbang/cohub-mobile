@@ -77,6 +77,7 @@ import { changedFiles, diffRuns, editDiffLines, formatToolCallCaption, summarize
 import { forkPoint, forkSessionTurn } from "../src/data/session-fork.ts";
 import { buildSessionForkTree, mergeSessionForks, realtimeSessionFork } from "../src/data/session-fork-tree.ts";
 import { SETUP_STATUS, sandboxSetupInfo, sandboxSetupLogPaths, sandboxSetupStatus } from "../src/data/sandbox-setup.ts";
+import { isMachineRootPath, isOwnedMachine, machineFolderName, machineInputsFromEvents, machinePlatformName, machineRunState, machineSpaceState, parseMachinePort } from "../src/data/machines.ts";
 import { appendWalletActivity, formatUsd, walletProductBalanceUsd } from "../src/data/space-wallet.ts";
 import { nextCronRuns, parseCron, summarizeCron } from "../src/data/cron.ts";
 import { EMPTY_ACCOUNT_REGISTRY, accountIdFor, accountUserKey, getActiveAccount, hasDevAccount, parseAccountRegistry, removeAccount, serializeAccountRegistry, sortAccounts, switchActiveAccount, updateAccountProfile, upsertAccount, vaultSlotFor } from "../src/auth/accounts.ts";
@@ -7266,6 +7267,48 @@ assert.equal(await relay.relayToBot(client, { spaceId: "bot", sessionId: "work",
   const afterLastRemoved = removeAccount(afterNonActiveRemoved.registry, "prod:u-2");
   assert.equal(afterLastRemoved.nextActive, null);
   assert.equal(afterLastRemoved.registry.accounts.length, 0);
+}
+
+// Machines: run and space states, screen input conversion, folder paths, and ports.
+{
+  assert.equal(isOwnedMachine({ grants: [] }), true);
+  assert.equal(isOwnedMachine({ owner: { id: "u-1" } }), false);
+  assert.equal(machinePlatformName("darwin"), "macOS");
+  assert.equal(machinePlatformName("win32"), "Windows");
+  assert.equal(machinePlatformName("linux"), "Linux");
+  assert.equal(machinePlatformName("freebsd"), "freebsd");
+
+  assert.equal(machineRunState({ status: "pending", exitCode: null }), "pending");
+  assert.equal(machineRunState({ status: "running", exitCode: null }), "running");
+  assert.equal(machineRunState({ status: "exited", exitCode: 0 }), "succeeded");
+  assert.equal(machineRunState({ status: "exited", exitCode: 2 }), "failed");
+  assert.equal(machineRunState({ status: "aborted", exitCode: null }), "stopped");
+  assert.equal(machineSpaceState({ status: "serving" }), "serving");
+  assert.equal(machineSpaceState({ status: "error" }), "error");
+  assert.equal(machineSpaceState({ status: "offline" }), "offline");
+
+  assert.equal(parseMachinePort("5173"), 5173);
+  assert.equal(parseMachinePort(" 65535 "), 65535);
+  assert.equal(parseMachinePort("0"), null);
+  assert.equal(parseMachinePort("65536"), null);
+  assert.equal(parseMachinePort("51a"), null);
+
+  assert.equal(machineFolderName("/home/alice/project/"), "project");
+  assert.equal(machineFolderName("C:\\Users\\alice\\project"), "project");
+  assert.equal(machineFolderName(null), "");
+  assert.equal(isMachineRootPath("/"), true);
+  assert.equal(isMachineRootPath("C:\\"), true);
+  assert.equal(isMachineRootPath("/home"), false);
+
+  assert.deepEqual(machineInputsFromEvents([
+    { type: "pointer", action: "down", x: 0.25, y: 0.75 },
+    { type: "pointer", action: "move", x: 0.3, y: 0.8 },
+    { type: "pointer", action: "up", x: 0.3, y: 0.8 },
+    { type: "pointer", action: "down", x: 0.4, y: 0.5, button: "secondary" },
+    { type: "key", action: "press", key: "Enter" },
+    { type: "text", text: "hello" },
+    { type: "text", text: "" },
+  ]), [{ type: "click", x: 0.25, y: 0.75 }, { type: "text", text: "hello" }]);
 }
 
 console.log("Chat workflow checks passed");

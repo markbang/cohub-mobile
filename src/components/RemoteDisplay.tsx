@@ -1,5 +1,5 @@
 import type { DisplayInputEvent } from "@neta-art/cohub";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { Image, View, type GestureResponderEvent, type LayoutChangeEvent } from "react-native";
 import Svg, { Path } from "react-native-svg";
 import { clampCamera, click, containedRect, createScrollAccumulator, FIT_CAMERA, followCamera, moveCursor, panCamera, toDisplayPoint, toSurfacePoint, withModifiers, zoomCamera, type DisplayCamera, type DisplayModifier, type Point, type Rect } from "@/src/data/display-control";
@@ -20,6 +20,10 @@ type Props = {
   onModifiersUsed: () => void;
   send: (events: DisplayInputEvent[]) => void;
   accessibilityLabel: string;
+  /** Tells the page when pinch zoom is in effect, so it can offer a fit action. */
+  onZoomChange?: (zoomed: boolean) => void;
+  /** Lets the page's Fit button return the surface to its fitted frame. */
+  controlsRef?: RefObject<{ reset: () => void } | null>;
 };
 
 const keysDown = (keys: readonly DisplayModifier[]) => keys.map((key): DisplayInputEvent => ({ type: "key", action: "down", key }));
@@ -31,7 +35,7 @@ const CURSOR_PATH = "M1 1 L1 17 L5.5 12.8 L8.6 19.6 L11.4 18.4 L8.4 11.7 L14.4 1
  * Draws polled frames of a remote display and turns touches on it into its input. Frames are
  * double-buffered: the next one decodes underneath and replaces the shown one only once loaded.
  */
-export function RemoteDisplay({ frame, width, height, mode, controllable, fineScroll, modifiers, onModifiersUsed, send, accessibilityLabel }: Props) {
+export function RemoteDisplay({ frame, width, height, mode, controllable, fineScroll, modifiers, onModifiersUsed, send, accessibilityLabel, onZoomChange, controlsRef }: Props) {
   const surfaceRef = useRef<View>(null);
   const [box, setBox] = useState({ width: 0, height: 0 });
   const origin = useRef({ x: 0, y: 0 });
@@ -51,8 +55,8 @@ export function RemoteDisplay({ frame, width, height, mode, controllable, fineSc
   useLayoutEffect(() => {
     Object.assign(live.current, { content, box, mode, modifiers, controllable, fineScroll, send, onModifiersUsed });
   }, [box, content, controllable, fineScroll, mode, modifiers, onModifiersUsed, send]);
-  const setCamera = (next: DisplayCamera) => { live.current.camera = next; setCameraState(next); };
-  const setCursor = (next: Point) => { live.current.cursor = next; setCursorState(next); };
+  const setCamera = useCallback((next: DisplayCamera) => { live.current.camera = next; setCameraState(next); }, []);
+  const setCursor = useCallback((next: Point) => { live.current.cursor = next; setCursorState(next); }, []);
 
   useEffect(() => {
     if (!frame) return;
@@ -66,7 +70,18 @@ export function RemoteDisplay({ frame, width, height, mode, controllable, fineSc
   // A resize (rotation, the keyboard) keeps the zoom but pulls the frame back into view.
   useEffect(() => {
     setCamera(clampCamera(live.current.camera, content, box));
-  }, [box, content]);
+  }, [box, content, setCamera]);
+
+  // The page's Fit button drives the same camera the pinch gestures do, without a render round-trip.
+  useLayoutEffect(() => {
+    if (!controlsRef) return;
+    const reset = () => setCamera(FIT_CAMERA);
+    controlsRef.current = { reset };
+    return () => { if (controlsRef.current?.reset === reset) controlsRef.current = null; };
+  }, [controlsRef, setCamera]);
+  useEffect(() => {
+    onZoomChange?.(camera.scale > 1.001);
+  }, [camera.scale, onZoomChange]);
 
   const touch = useRef<DisplayTouch | null>(null);
   useEffect(() => {
@@ -173,7 +188,7 @@ export function RemoteDisplay({ frame, width, height, mode, controllable, fineSc
       created.dispose();
       touch.current = null;
     };
-  }, []);
+  }, [setCamera, setCursor]);
 
   const local = (event: GestureResponderEvent) => event.nativeEvent.changedTouches.map((item) => ({ id: Number(item.identifier), x: item.pageX - origin.current.x, y: item.pageY - origin.current.y, at: item.timestamp }));
   const onLayout = (event: LayoutChangeEvent) => {

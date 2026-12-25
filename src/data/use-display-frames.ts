@@ -25,6 +25,8 @@ export function useDisplayFrames({ client, spaceId, displayId, quality, enabled 
   const [attempt, setAttempt] = useState(0);
   const lastInputAt = useRef(0);
   const wake = useRef<(() => void) | null>(null);
+  // Monotonic across quality and focus restarts, so a new frame replaces the one already shown.
+  const seq = useRef(0);
 
   useEffect(() => {
     if (!enabled || !client) return;
@@ -32,7 +34,6 @@ export function useDisplayFrames({ client, spaceId, displayId, quality, enabled 
     const api = client.space(spaceId).displays;
     const controller = new AbortController();
     let alive = true;
-    let seq = 0;
     const samples: { at: number; latency: number }[] = [];
     const sleep = (ms: number) => new Promise<void>((resolve) => {
       const timer = setTimeout(done, ms);
@@ -47,8 +48,8 @@ export function useDisplayFrames({ client, spaceId, displayId, quality, enabled 
           const capture = await api.capture(displayId, { format: "jpeg", ...DISPLAY_QUALITY_PARAMS[quality] }, { signal: controller.signal });
           if (!alive) return;
           failures = 0;
-          seq += 1;
-          setFrame({ uri: `data:${capture.mimeType};base64,${capture.data}`, width: capture.width, height: capture.height, seq });
+          seq.current += 1;
+          setFrame({ uri: `data:${capture.mimeType};base64,${capture.data}`, width: capture.width, height: capture.height, seq: seq.current });
           setError(null);
           const now = Date.now();
           samples.push({ at: now, latency: now - started });
