@@ -1,15 +1,13 @@
 import type { DisplayInputEvent } from "@neta-art/cohub";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { Image, View, type GestureResponderEvent, type LayoutChangeEvent } from "react-native";
+import { View, type GestureResponderEvent, type LayoutChangeEvent } from "react-native";
 import Svg, { Path } from "react-native-svg";
 import { clampCamera, click, containedRect, createScrollAccumulator, FIT_CAMERA, followCamera, moveCursor, panCamera, toDisplayPoint, toSurfacePoint, withModifiers, zoomCamera, type DisplayCamera, type DisplayModifier, type Point, type Rect } from "@/src/data/display-control";
 import { createDisplayTouch, type DisplayTouch, type DisplayTouchIntent, type DisplayTouchMode } from "@/src/data/display-touch";
-import type { DisplayFrame } from "@/src/data/use-display-frames";
+import { DisplayVideo, type VideoProps } from "@/src/platform/display-video";
 import { haptics } from "@/src/platform/haptics";
 
-type Props = {
-  frame: DisplayFrame | null;
-  /** The display's own size, for the frame's place before the first frame arrives. */
+type Props = VideoProps & {
   width: number;
   height: number;
   mode: DisplayTouchMode;
@@ -31,24 +29,13 @@ const keysUp = (keys: readonly DisplayModifier[]) => [...keys].reverse().map((ke
 
 const CURSOR_PATH = "M1 1 L1 17 L5.5 12.8 L8.6 19.6 L11.4 18.4 L8.4 11.7 L14.4 11.7 Z";
 
-/**
- * Draws polled frames of a remote display and turns touches on it into its input. Frames are
- * double-buffered: the next one decodes underneath and replaces the shown one only once loaded.
- */
-export function RemoteDisplay({ frame, width, height, mode, controllable, fineScroll, modifiers, onModifiersUsed, send, accessibilityLabel, onZoomChange, controlsRef }: Props) {
+export function RemoteDisplay({ stream, onSize, width, height, mode, controllable, fineScroll, modifiers, onModifiersUsed, send, accessibilityLabel, onZoomChange, controlsRef }: Props) {
   const surfaceRef = useRef<View>(null);
   const [box, setBox] = useState({ width: 0, height: 0 });
   const origin = useRef({ x: 0, y: 0 });
   const [camera, setCameraState] = useState<DisplayCamera>(FIT_CAMERA);
   const [cursor, setCursorState] = useState<Point>({ x: 0.5, y: 0.5 });
-  const [slots, setSlots] = useState<[DisplayFrame | null, DisplayFrame | null]>([null, null]);
-  const [front, setFrontState] = useState(0);
-  const frontRef = useRef(0);
-  const setFront = (index: number) => { frontRef.current = index; setFrontState(index); };
-
-  const sourceWidth = frame?.width ?? width;
-  const sourceHeight = frame?.height ?? height;
-  const content = useMemo<Rect>(() => containedRect({ left: 0, top: 0, width: box.width, height: box.height }, sourceWidth, sourceHeight), [box.height, box.width, sourceHeight, sourceWidth]);
+  const content = useMemo<Rect>(() => containedRect({ left: 0, top: 0, width: box.width, height: box.height }, width, height), [box.height, box.width, height, width]);
 
   // Touch callbacks read the latest values without rebuilding the touch machine each render.
   const live = useRef({ camera, cursor, content, box, mode, modifiers, controllable, fineScroll, send, onModifiersUsed });
@@ -57,15 +44,6 @@ export function RemoteDisplay({ frame, width, height, mode, controllable, fineSc
   }, [box, content, controllable, fineScroll, mode, modifiers, onModifiersUsed, send]);
   const setCamera = useCallback((next: DisplayCamera) => { live.current.camera = next; setCameraState(next); }, []);
   const setCursor = useCallback((next: Point) => { live.current.cursor = next; setCursorState(next); }, []);
-
-  useEffect(() => {
-    if (!frame) return;
-    setSlots((current) => {
-      const next: [DisplayFrame | null, DisplayFrame | null] = [...current];
-      next[1 - frontRef.current] = frame;
-      return next;
-    });
-  }, [frame]);
 
   // A resize (rotation, the keyboard) keeps the zoom but pulls the frame back into view.
   useEffect(() => {
@@ -198,7 +176,7 @@ export function RemoteDisplay({ frame, width, height, mode, controllable, fineSc
   };
 
   const placed = { left: content.left * camera.scale + camera.x, top: content.top * camera.scale + camera.y, width: content.width * camera.scale, height: content.height * camera.scale };
-  const pointer = mode === "trackpad" && controllable && frame ? toSurfacePoint(cursor, content, camera) : null;
+  const pointer = mode === "trackpad" && controllable ? toSurfacePoint(cursor, content, camera) : null;
 
   return <View
     ref={surfaceRef}
@@ -216,14 +194,7 @@ export function RemoteDisplay({ frame, width, height, mode, controllable, fineSc
     onTouchCancel={(event) => { for (const item of local(event)) touch.current?.cancel(item.id); }}
   >
     <View pointerEvents="none" style={{ position: "absolute", ...placed }}>
-      {slots.map((slot, index) => slot ? <Image
-        key={index}
-        source={{ uri: slot.uri }}
-        fadeDuration={0}
-        resizeMode="stretch"
-        onLoad={() => { if (index !== frontRef.current && slot.seq > (slots[frontRef.current]?.seq ?? -1)) setFront(index); }}
-        style={{ position: "absolute", left: 0, top: 0, width: placed.width, height: placed.height, opacity: index === front ? 1 : 0, zIndex: index === front ? 1 : 0 }}
-      /> : null)}
+      <DisplayVideo stream={stream} onSize={onSize} />
     </View>
     {pointer ? <View pointerEvents="none" style={{ position: "absolute", left: pointer.x - 1, top: pointer.y - 1 }}>
       {/* design-system: a cursor is white with a black edge on any screen, as the system's is. */}

@@ -12,15 +12,6 @@ const TRACKPAD_GAIN = { base: 1, max: 2.5, from: 4, per: 12 } as const;
 // macOS scrolls in pixels, others in wheel notches; the web client sends the same fractions.
 const SCROLL_STEP = { notch: 1 / 20, fine: 1 / 500 } as const;
 
-export type DisplayQuality = "speed" | "balanced" | "sharp";
-export const DISPLAY_QUALITIES: readonly DisplayQuality[] = ["speed", "balanced", "sharp"];
-/** JPEG frames over HTTP: smaller frames arrive more often; `sharp` sends the display's own size. */
-export const DISPLAY_QUALITY_PARAMS: Record<DisplayQuality, { quality: number; maxSize?: number }> = {
-  speed: { quality: 45, maxSize: 1280 },
-  balanced: { quality: 65, maxSize: 1920 },
-  sharp: { quality: 80 },
-};
-
 export function containedRect(box: Rect, width: number, height: number): Rect {
   if (width <= 0 || height <= 0 || box.width <= 0 || box.height <= 0) return box;
   const scale = Math.min(box.width / width, box.height / height);
@@ -139,56 +130,6 @@ export function typedEvents(text: string, modifiers: readonly DisplayModifier[])
   for (let index = 0; index < chars.length; index += TEXT_PIECE) events.push({ type: "text", text: chars.slice(index, index + TEXT_PIECE).join("") });
   return events;
 }
-
-/**
- * Sends input in order, one request at a time. While one is in flight, pointer moves collapse to the
- * latest, so a drag over a slow link lands where the finger is instead of replaying its whole path.
- */
-export function createInputQueue(send: (events: DisplayInputEvent[]) => Promise<unknown>, onError: (error: unknown) => void, onSent?: () => void) {
-  let pending: DisplayInputEvent[] = [];
-  let busy = false;
-  let closed = false;
-
-  const isMove = (event: DisplayInputEvent | undefined) => event?.type === "pointer" && event.action === "move";
-
-  async function pump() {
-    if (busy || closed) return;
-    busy = true;
-    try {
-      while (pending.length > 0 && !closed) {
-        const batch = pending.slice(0, 256);
-        pending = pending.slice(batch.length);
-        try {
-          await send(batch);
-          onSent?.();
-        } catch (error) {
-          // A failed batch may have left a button or key down; what follows would act on a stale state.
-          pending = [];
-          if (!closed) onError(error);
-        }
-      }
-    } finally {
-      busy = false;
-    }
-  }
-
-  return {
-    push(events: DisplayInputEvent[]) {
-      if (closed || events.length === 0) return;
-      for (const event of events) {
-        if (isMove(event) && isMove(pending.at(-1))) pending[pending.length - 1] = event;
-        else pending.push(event);
-      }
-      void pump();
-    },
-    close() {
-      closed = true;
-      pending = [];
-    },
-  };
-}
-
-export type InputQueue = ReturnType<typeof createInputQueue>;
 
 function unit(value: number) {
   return Math.min(1, Math.max(0, value));

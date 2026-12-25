@@ -1,0 +1,163 @@
+diff --git a/dist/apis/machine-display.js b/dist/apis/machine-display.js
+index 8c5bda914a11c38c595c4d7291477a4ca6f63d9d..7d9dad585cf8e056d709a34a45e8a5bee963dda3 100644
+--- a/dist/apis/machine-display.js
++++ b/dist/apis/machine-display.js
+@@ -10,8 +10,8 @@ async function requestTicket(transport, machine, action, signal) {
+ 	if (typeof machine !== "string" && ticket.machineId !== machine.id) throw new Error("Machine changed; select it again");
+ 	return ticket;
+ }
+-async function connectMachineDisplay(transport, machine, signal) {
+-	return RelayedDisplayConnection.open(await requestTicket(transport, machine, "live", signal));
++async function connectMachineDisplay(transport, machine, signal, options) {
++	return RelayedDisplayConnection.open(await requestTicket(transport, machine, "live", signal), options);
+ }
+ async function requestDisplay(transport, machine, input, signal) {
+ 	const ticket = await requestTicket(transport, machine, input ? "input" : "snapshot", signal);
+diff --git a/dist/apis/machines.js b/dist/apis/machines.js
+index 7c76290e6dc5a3662eda56a764b8e361dca89d9c..1eeff9c6f09169a6a87c82c9098fe2943f28b0fe 100644
+--- a/dist/apis/machines.js
++++ b/dist/apis/machines.js
+@@ -24,8 +24,8 @@ var MachinesApi = class {
+ 	* Watch and steer your machine's primary screen. The picture starts at once through the relay, and moves to
+ 	* live video, directly between this client and the machine where their networks allow it.
+ 	*/
+-	connectDisplay(machine, signal) {
+-		return connectMachineDisplay(this.transport, machine, signal);
++	connectDisplay(machine, signal, options) {
++		return connectMachineDisplay(this.transport, machine, signal, options);
+ 	}
+ 	/** Owner only. Pass the machine object to pin the request to its ID across renames. */
+ 	async displaySnapshot(machine, signal) {
+diff --git a/dist/chunks/http.d.ts b/dist/chunks/http.d.ts
+index 8948a7abd86dbd90929e38fdd3459371ecba0f36..0de801399b3c57dcf218450d2d26b034badb5fc9 100644
+--- a/dist/chunks/http.d.ts
++++ b/dist/chunks/http.d.ts
+@@ -548,7 +548,7 @@ declare class MachinesApi {
+    * Watch and steer your machine's primary screen. The picture starts at once through the relay, and moves to
+    * live video, directly between this client and the machine where their networks allow it.
+    */
+-  connectDisplay(machine: DisplayTarget, signal?: AbortSignal): Promise<RelayedDisplayConnection>;
++  connectDisplay(machine: DisplayTarget, signal?: AbortSignal, options?: { videoOnly?: boolean; randomUUID?: () => string }): Promise<RelayedDisplayConnection>;
+   /** Owner only. Pass the machine object to pin the request to its ID across renames. */
+   displaySnapshot(machine: DisplayTarget, signal?: AbortSignal): Promise<Blob>;
+   /** Click at normalized coordinates (0..1) or type into the focused field. */
+diff --git a/dist/display-relay.js b/dist/display-relay.js
+index a555fc99a5c127c8af1a2e69a4ee41bb86519ca2..b2d6bb97f6be9f55dee2b17b0bfd5485775726fa 100644
+--- a/dist/display-relay.js
++++ b/dist/display-relay.js
+@@ -64,9 +64,12 @@ var RelayedDisplayConnection = class RelayedDisplayConnection extends DisplayLin
+ 		socket.onclose = () => this.socketGone();
+ 		this.readyTimer = setTimeout(() => this.close("connect_timeout"), READY_TIMEOUT_MS);
+ 	}
+-	static open(ticket) {
++	static open(ticket, options = {}) {
+ 		const url = ticket.url.replace(/^http/, "ws");
+-		return new RelayedDisplayConnection(new WebSocket(url, [DISPLAY_LIVE_PROTOCOL, `${DISPLAY_LIVE_TOKEN}${ticket.token}`]), ticket.iceServers);
++		const link = new RelayedDisplayConnection(new WebSocket(url, [DISPLAY_LIVE_PROTOCOL, `${DISPLAY_LIVE_TOKEN}${ticket.token}`]), ticket.iceServers);
++		link.videoOnly = options.videoOnly;
++		link.randomUUID = options.randomUUID;
++		return link;
+ 	}
+ 	get stream() {
+ 		return this.video?.state === "connected" ? this.video.stream : null;
+@@ -95,7 +98,7 @@ var RelayedDisplayConnection = class RelayedDisplayConnection extends DisplayLin
+ 					type: "size",
+ 					size: this.size
+ 				});
+-				if (this.isPaused) this.tell({ type: "pause" });
++				if (this.videoOnly || this.isPaused) this.tell({ type: "pause" });
+ 				else this.startPings();
+ 				this.emit("state", "connected");
+ 				this.upgrade();
+@@ -127,7 +130,7 @@ var RelayedDisplayConnection = class RelayedDisplayConnection extends DisplayLin
+ 	}
+ 	/** Stills are decoded off the main thread, one after another, and acknowledged once drawn. */
+ 	onStill(data) {
+-		if (data.byteLength <= 4) return;
++		if (this.videoOnly || data.byteLength <= 4) return;
+ 		const id = new DataView(data).getUint32(0);
+ 		this.counters.bytes += data.byteLength;
+ 		this.drawing = this.drawing.then(async () => {
+@@ -153,7 +156,7 @@ var RelayedDisplayConnection = class RelayedDisplayConnection extends DisplayLin
+ 		if (this.attempts >= UPGRADE_DELAYS_MS.length) return;
+ 		this.attempts += 1;
+ 		this.upgrading = true;
+-		const session = crypto.randomUUID();
++		const session = this.randomUUID ? this.randomUUID() : crypto.randomUUID();
+ 		try {
+ 			const video = await DisplayConnection.open({
+ 				iceServers: async () => ({ iceServers: this.iceServers }),
+@@ -162,7 +165,7 @@ var RelayedDisplayConnection = class RelayedDisplayConnection extends DisplayLin
+ 			}, { signal: this.abort.signal });
+ 			if (this.currentState === "closed") return video.close();
+ 			this.video = video;
+-			video.on("state", (state) => {
++			const onState = (state) => {
+ 				if (state === "connected") {
+ 					this.videoSince = performance.now();
+ 					if (this.isPaused) video.pause();
+@@ -171,12 +174,14 @@ var RelayedDisplayConnection = class RelayedDisplayConnection extends DisplayLin
+ 						if (this.video === video && !this.videoShown) video.requestKeyframe();
+ 					}, FIRST_FRAME_MS);
+ 				} else if (state === "closed") this.videoGone(video);
+-			});
++			};
++			video.on("state", onState);
+ 			video.on("error", (error) => this.emit("error", error));
+ 			video.on("focus", (focus) => this.setFocus(focus));
+ 			video.on("display", (display) => this.setDisplay(display));
+-			if (video.state === "closed") this.videoGone(video);
++			onState(video.state);
+ 		} catch (error) {
++			if (this.videoOnly) return this.close(error instanceof NoVideoError ? "unsupported" : "failed");
+ 			if (error instanceof NoVideoError) this.attempts = UPGRADE_DELAYS_MS.length;
+ 			this.retryUpgrade();
+ 		} finally {
+@@ -227,7 +232,7 @@ var RelayedDisplayConnection = class RelayedDisplayConnection extends DisplayLin
+ 		this.videoSince = 0;
+ 		this.videoShown = false;
+ 		if (this.currentState === "closed") return;
+-		if (!this.online) return this.close("lost");
++		if (this.videoOnly || !this.online) return this.close("lost");
+ 		this.emit("stream", null);
+ 		this.failedCaptures = 0;
+ 		if (!this.isPaused) this.resumeStills();
+@@ -258,7 +263,7 @@ var RelayedDisplayConnection = class RelayedDisplayConnection extends DisplayLin
+ 		if (!this.isPaused) return;
+ 		this.isPaused = false;
+ 		this.video?.resume();
+-		if (!this.videoShown) this.resumeStills();
++		if (!this.videoOnly && !this.videoShown) this.resumeStills();
+ 		this.upgrade();
+ 	}
+ 	requestKeyframe() {
+@@ -277,7 +282,7 @@ var RelayedDisplayConnection = class RelayedDisplayConnection extends DisplayLin
+ 	sendInput(events) {
+ 		if (events.length === 0) return false;
+ 		if (this.video?.state === "connected" && this.video.sendInput(events)) return true;
+-		if (!this.online) return false;
++		if (this.videoOnly || !this.online) return false;
+ 		const last = events.at(-1);
+ 		if (last?.type === "pointer" && last.action === "move" && events.every((event) => event.type === "pointer" && event.action === "move")) {
+ 			this.move = last;
+diff --git a/dist/display-session.js b/dist/display-session.js
+index 6517a196aa8e2bf2ddd1a5b44ea12f1ed10a81a8..e88326809b48b47cee17e7ed2b70a0f5804ed434 100644
+--- a/dist/display-session.js
++++ b/dist/display-session.js
+@@ -111,7 +111,7 @@ var DisplayConnection = class DisplayConnection extends DisplayLinkState {
+ 				type: "answer",
+ 				sdp: session.answer
+ 			});
+-			connection.connectTimer = setTimeout(() => connection.close("connect_timeout"), options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS);
++			if (connection.state === "connecting") connection.connectTimer = setTimeout(() => connection.close("connect_timeout"), options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS);
+ 			return connection;
+ 		} catch (error) {
+ 			connection.close("failed");
+@@ -179,6 +179,7 @@ var DisplayConnection = class DisplayConnection extends DisplayLinkState {
+ 		if (this.sessionId) this.signaling.closeSession(this.sessionId).catch(() => void 0);
+ 		this.sessionId = null;
+ 		for (const track of this.stream.getTracks()) track.stop();
++		this.stream.release?.(false);
+ 		this.pc.close();
+ 		this.currentState = "closed";
+ 		this.emit("state", "closed");

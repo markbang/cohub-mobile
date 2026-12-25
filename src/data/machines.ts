@@ -1,4 +1,4 @@
-import type { DisplayInputEvent, Machine, MachineRun, MachineSpace, MachineUser, SharedMachine } from "@neta-art/cohub";
+import type { Machine, MachineRun, MachineSpace, MachineUser, SharedMachine } from "@neta-art/cohub";
 
 export type AnyMachine = Machine | SharedMachine;
 
@@ -49,22 +49,6 @@ export function machineFolderName(path: string | null | undefined): string {
 /** A filesystem root (or drive root) cannot itself be served as a Space. */
 export function isMachineRootPath(path: string): boolean {
   return /^(?:[a-z]:)?[\\/]$/i.test(path);
-}
-
-/** The input a machine accepts outside a live connection: one click at 0–1 coordinates, or typed text. */
-export type MachineDisplayInput = { type: "click"; x: number; y: number } | { type: "text"; text: string };
-
-/** A machine screen lands a click on the primary pointer press and sends text as typed. */
-export function machineInputsFromEvents(events: readonly DisplayInputEvent[]): MachineDisplayInput[] {
-  const inputs: MachineDisplayInput[] = [];
-  for (const event of events) {
-    if (event.type === "pointer" && event.action === "down" && (event.button ?? "primary") === "primary") {
-      inputs.push({ type: "click", x: event.x, y: event.y });
-    } else if (event.type === "text" && event.text) {
-      inputs.push({ type: "text", text: event.text });
-    }
-  }
-  return inputs;
 }
 
 /** Ports a machine may open and a browser may open: 1–65535. */

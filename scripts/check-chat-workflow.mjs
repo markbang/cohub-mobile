@@ -41,7 +41,8 @@ import { PREVIEW_EDGE, previewLayout, previewPosition, previewWords } from "../s
 import { motion } from "../src/motion.ts";
 import { getResourcePinState, invalidateResourcePinReads, isResourcePinned, setResourcePin } from "../src/data/resource-pins.ts";
 import { createOptimisticWrites } from "../src/data/optimistic-write.ts";
-import { canForkTurn } from "@neta-art/cohub";
+import { canForkTurn, createCohubClient } from "@neta-art/cohub";
+import { watchDisplay } from "../src/data/live-display.ts";
 import { hasFinalAssistantForTurn, isActiveTurnStatus, isTerminalTurnStatus, liveStreamStatusFromPatch, pendingStreamForTurn, shouldShowLiveStream, streamRecoveryFromTail } from "../src/data/chat-stream.ts";
 import { fetchSessionLabels, fetchLabelSessionIds, formatLabelRef, toUserSessionLabels } from "../src/data/session-labels.ts";
 import { sessionAttribution, sessionInitiatorFilterKeys, sessionInitiatorOf } from "../src/data/session-initiator.ts";
@@ -77,7 +78,7 @@ import { changedFiles, diffRuns, editDiffLines, formatToolCallCaption, summarize
 import { forkPoint, forkSessionTurn } from "../src/data/session-fork.ts";
 import { buildSessionForkTree, mergeSessionForks, realtimeSessionFork } from "../src/data/session-fork-tree.ts";
 import { SETUP_STATUS, sandboxSetupInfo, sandboxSetupLogPaths, sandboxSetupStatus } from "../src/data/sandbox-setup.ts";
-import { isMachineRootPath, isOwnedMachine, machineFolderName, machineInputsFromEvents, machinePlatformName, machineRunState, machineSpaceState, parseMachinePort } from "../src/data/machines.ts";
+import { isMachineRootPath, isOwnedMachine, machineFolderName, machinePlatformName, machineRunState, machineSpaceState, parseMachinePort } from "../src/data/machines.ts";
 import { appendWalletActivity, formatUsd, walletProductBalanceUsd } from "../src/data/space-wallet.ts";
 import { nextCronRuns, parseCron, summarizeCron } from "../src/data/cron.ts";
 import { EMPTY_ACCOUNT_REGISTRY, accountIdFor, accountUserKey, getActiveAccount, hasDevAccount, parseAccountRegistry, removeAccount, serializeAccountRegistry, sortAccounts, switchActiveAccount, updateAccountProfile, upsertAccount, vaultSlotFor } from "../src/auth/accounts.ts";
@@ -7299,16 +7300,83 @@ assert.equal(await relay.relayToBot(client, { spaceId: "bot", sessionId: "work",
   assert.equal(isMachineRootPath("/"), true);
   assert.equal(isMachineRootPath("C:\\"), true);
   assert.equal(isMachineRootPath("/home"), false);
+}
 
-  assert.deepEqual(machineInputsFromEvents([
-    { type: "pointer", action: "down", x: 0.25, y: 0.75 },
-    { type: "pointer", action: "move", x: 0.3, y: 0.8 },
-    { type: "pointer", action: "up", x: 0.3, y: 0.8 },
-    { type: "pointer", action: "down", x: 0.4, y: 0.5, button: "secondary" },
-    { type: "key", action: "press", key: "Enter" },
-    { type: "text", text: "hello" },
-    { type: "text", text: "" },
-  ]), [{ type: "click", x: 0.25, y: 0.75 }, { type: "text", text: "hello" }]);
+// Exercise the installed SDK's real signaling with a peer that connects during setRemoteDescription.
+{
+  const originals = { WebSocket: globalThis.WebSocket, RTCPeerConnection: globalThis.RTCPeerConnection, MediaStream: globalThis.MediaStream };
+  const messages = [];
+  const input = [];
+  let socket, peer, state, released = 0;
+  globalThis.WebSocket = class {
+    static OPEN = 1;
+    readyState = 1;
+    constructor() { socket = this; }
+    receive(message) { this.onmessage({ data: JSON.stringify(message) }); }
+    send(data) { messages.push(JSON.parse(data)); }
+    close() { this.readyState = 3; }
+  };
+  globalThis.MediaStream = class {
+    getTracks() { return []; }
+    release() { released++; }
+  };
+  globalThis.RTCPeerConnection = class {
+    iceGatheringState = "complete";
+    constructor() { peer = this; }
+    addTransceiver(kind, options) { assert.deepEqual([kind, options.direction], ["video", "recvonly"]); }
+    createDataChannel(label) {
+      return { readyState: "open", send: (data) => { if (label === "input") input.push(JSON.parse(data)); } };
+    }
+    createOffer() { return { type: "offer", sdp: "offer" }; }
+    setLocalDescription(offer) { this.localDescription = offer; }
+    setRemoteDescription() { this.connectionState = "connected"; this.onconnectionstatechange(); }
+    close() { this.connectionState = "closed"; }
+  };
+  const client = createCohubClient({ baseUrl: "https://test.invalid", fetch: async (url) => {
+    assert.equal(String(url), "https://test.invalid/api/me/machines/desk/display/live");
+    return Response.json({ machineId: "1", url: "https://test.invalid/live", token: "test", iceServers: [] });
+  } });
+  const session = watchDisplay({
+    machine: true,
+    open: (signal) => client.machines.connectDisplay({ id: "1", name: "desk" }, signal, { videoOnly: true, randomUUID: () => "s" }),
+    update: (next) => { state = next; },
+    inputFailed: () => assert.fail("unexpected input failure"),
+  });
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    socket.receive({ type: "ready", display: { input: true } });
+    socket.onmessage({ data: new ArrayBuffer(8) });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.deepEqual(messages.map((item) => item.type), ["pause", "offer"]);
+    socket.receive({ type: "answer", session: "s", sdp: "answer" });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.ok(state.stream);
+    const events = [
+      { type: "pointer", action: "down", x: 0.25, y: 0.75, button: "secondary" },
+      { type: "pointer", action: "move", x: 0.3, y: 0.8 },
+      { type: "pointer", action: "up", x: 0.3, y: 0.8, button: "secondary" },
+      { type: "scroll", x: 0.5, y: 0.5, dy: 0.1 },
+      { type: "key", action: "press", key: "Enter" },
+      { type: "text", text: "你好" },
+    ];
+    session.send(events);
+    assert.equal(input.length, 0);
+    session.rendered(state.stream, 1920, 1080);
+    session.send(events);
+    assert.deepEqual(input, [{ events }]);
+    socket.receive({ type: "closed", reason: "off" });
+    assert.equal(state.error.code, "off");
+    assert.equal(state.stream, null);
+    assert.equal(peer.connectionState, "closed");
+    assert.equal(released, 1);
+    session.send(events);
+    assert.equal(input.length, 1);
+    assert.ok(!messages.some((item) => ["input", "drawn", "resume"].includes(item.type)));
+  } finally {
+    session.close();
+    client.dispose();
+    Object.assign(globalThis, originals);
+  }
 }
 
 console.log("Chat workflow checks passed");

@@ -10,7 +10,6 @@ import { ConfirmSheet } from "@/src/components/SystemDialogs";
 import { MachineCommands } from "@/src/components/machines/MachineCommands";
 import { MachineIcon } from "@/src/components/machines/MachineIcon";
 import { MachinePorts } from "@/src/components/machines/MachinePorts";
-import { MachineScreenCard } from "@/src/components/machines/MachineScreenCard";
 import { MachineShareSheet } from "@/src/components/machines/MachineShareSheet";
 import { MachineSpaces } from "@/src/components/machines/MachineSpaces";
 import { NativeMenuButton, nativeMenus } from "@/src/components/NativeMenu";
@@ -134,7 +133,6 @@ export default function MachineDetailRoute() {
       title={machine.name}
       onBack={() => router.back()}
       actions={<>
-        {ownedMachine && machine.online ? <IconButton name="monitor" label={t("machines.screen.control")} onPress={() => router.push({ pathname: "/machines/[machineId]/screen", params: { machineId: machine.id } })} /> : null}
         {nativeMenus
           ? <NativeMenuButton appearance="bar" icon="more" label={t("machines.actions")} sections={sections} testID="machine-actions-menu" />
           : <MenuAnchor ref={moreRef} open={moreOpen}><IconButton name="more" label={t("machines.actions")} onPress={() => setMoreOpen(true)} /></MenuAnchor>}
@@ -162,7 +160,7 @@ export default function MachineDetailRoute() {
 
       {ownedMachine ? <View className="mt-4 px-4">
         {machine.online
-          ? <MachineScreenCard machine={ownedMachine} onOpen={() => router.push({ pathname: "/machines/[machineId]/screen", params: { machineId: machine.id } })} />
+          ? <PrimaryButton label={t("machines.screen.control")} icon="monitor" variant="secondary" onPress={() => router.push({ pathname: "/machines/[machineId]/screen", params: { machineId: machine.id } })} />
           : <View className="rounded-md bg-surface px-4 py-3">
             <Text className="text-subhead text-fg-muted">{t("machines.screen.offline")}</Text>
           </View>}
