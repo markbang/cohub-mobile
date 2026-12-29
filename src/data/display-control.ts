@@ -1,4 +1,4 @@
-import type { DisplayInputEvent } from "@neta-art/cohub";
+import type { DisplayFocus, DisplayInputEvent } from "@neta-art/cohub";
 
 export type Rect = { left: number; top: number; width: number; height: number };
 export type Point = { x: number; y: number };
@@ -7,8 +7,8 @@ export type DisplayCamera = { scale: number; x: number; y: number };
 
 export const FIT_CAMERA: DisplayCamera = { scale: 1, x: 0, y: 0 };
 const MAX_SCALE = 8;
-// Matches the web client: a trackpad accelerates past a few points of travel, up to 2.5×.
-const TRACKPAD_GAIN = { base: 1, max: 2.5, from: 4, per: 12 } as const;
+// Small movements need precision even on a desktop scaled down to phone width.
+const TRACKPAD_GAIN = { base: 0.5, max: 2.5, from: 2, per: 8 } as const;
 // macOS scrolls in pixels, others in wheel notches; the web client sends the same fractions.
 const SCROLL_STEP = { notch: 1 / 20, fine: 1 / 500 } as const;
 
@@ -62,6 +62,23 @@ export function followCamera(camera: DisplayCamera, point: Point, content: Rect,
   const at = toSurfacePoint(point, content, camera);
   const shift = (value: number, extent: number) => value < margin ? margin - value : value > extent - margin ? extent - margin - value : 0;
   return clampCamera({ ...camera, x: camera.x + shift(at.x, frame.width), y: camera.y + shift(at.y, frame.height) }, content, frame);
+}
+
+export function hitsField(point: Point, focus: DisplayFocus): boolean {
+  const [x, y, width, height] = focus.bounds;
+  const slop = 0.01;
+  return point.x >= x - slop && point.x <= x + width + slop && point.y >= y - slop && point.y <= y + height + slop;
+}
+
+/** Keep the focused field readable above the phone keyboard, without zooming out of a user's crop. */
+export function revealField(camera: DisplayCamera, focus: DisplayFocus, content: Rect, frame: { width: number; height: number }): DisplayCamera {
+  const [x, y, width, height] = focus.bounds;
+  if (!content.width || !content.height || !frame.width || !frame.height) return camera;
+  const fit = width > 0 ? (frame.width - 32) / (width * content.width) : MAX_SCALE;
+  const readable = height > 0 ? 36 / (height * content.height) : camera.scale;
+  const scale = Math.min(MAX_SCALE, Math.max(camera.scale, Math.min(fit, readable)));
+  const center = toSurfacePoint({ x: x + width / 2, y: y + height / 2 }, content, FIT_CAMERA);
+  return clampCamera({ scale, x: frame.width / 2 - center.x * scale, y: frame.height / 2 - center.y * scale }, content, frame);
 }
 
 export function moveCursor(from: Point, dx: number, dy: number, content: Rect, camera: DisplayCamera): Point {

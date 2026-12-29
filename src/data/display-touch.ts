@@ -4,6 +4,7 @@
  */
 export const DISPLAY_TOUCH = {
   slop: 8,
+  trackpadSlop: 3,
   tapMs: 250,
   doubleTapMs: 300,
   holdMs: 500,
@@ -22,6 +23,7 @@ export type DisplayTouchIntent =
   | { type: "pinch"; zoom: boolean; scale: number; x: number; y: number; dx: number; dy: number }
   | { type: "settle" };
 
+type PointChange = { id: number; x: number; y: number };
 type Finger = { x: number; y: number; startX: number; startY: number };
 type Timer = ReturnType<typeof setTimeout>;
 
@@ -37,7 +39,7 @@ type State =
   | { kind: "idle" }
   | { kind: "pending"; id: number; hold: Timer }
   | { kind: "pressing"; id: number }
-  | { kind: "tracking"; id: number; at: number; moved: boolean; armed: boolean; held: boolean; lastX: number; lastY: number }
+  | { kind: "tracking"; id: number; at: number; hold: Timer; moved: boolean; armed: boolean; held: boolean; lastX: number; lastY: number }
   | { kind: "pair"; pair: Pair }
   | { kind: "spent" };
 
@@ -49,7 +51,7 @@ export function createDisplayTouch({ mode, emit }: { mode: () => DisplayTouchMod
   const drift = (finger: Finger) => Math.hypot(finger.x - finger.startX, finger.y - finger.startY);
 
   function clearPending() {
-    if (state.kind === "pending") clearTimeout(state.hold);
+    if (state.kind === "pending" || state.kind === "tracking") clearTimeout(state.hold);
   }
 
   function measure(ids: [number, number]) {
@@ -66,10 +68,15 @@ export function createDisplayTouch({ mode, emit }: { mode: () => DisplayTouchMod
     if (finger) emit({ type: "press", x: finger.startX, y: finger.startY });
   }
 
-  // A still finger held in touch mode is a secondary click, as a long press is on a phone.
+  // A stationary hold right-clicks in both modes; an armed second tap starts a drag instead.
   function holdSecondary(id: number) {
     const finger = fingers.get(id);
     clearPending();
+    if (state.kind === "tracking" && state.armed) {
+      state.moved = state.held = true;
+      emit({ type: "hold" });
+      return;
+    }
     state = { kind: "spent" };
     if (finger) emit({ type: "secondary", x: finger.startX, y: finger.startY });
   }
@@ -78,6 +85,7 @@ export function createDisplayTouch({ mode, emit }: { mode: () => DisplayTouchMod
     clearPending();
     if (state.kind === "pressing") emit({ type: "cancel" });
     if (state.kind === "tracking" && state.held) emit({ type: "drop" });
+    lastTap.at = Number.NEGATIVE_INFINITY;
     const [first, second] = fingers.keys();
     if (first === undefined || second === undefined) return;
     const ids: [number, number] = [first, second];
@@ -108,38 +116,48 @@ export function createDisplayTouch({ mode, emit }: { mode: () => DisplayTouchMod
   return {
     down(id: number, x: number, y: number, at: number) {
       fingers.set(id, { x, y, startX: x, startY: y });
+      if (state.kind === "spent") return;
       if (fingers.size === 2 && state.kind !== "pair") {
         startPair(at);
         return;
       }
       if (fingers.size !== 1 || state.kind !== "idle") return;
+      const hold = setTimeout(() => holdSecondary(id), DISPLAY_TOUCH.holdMs);
       if (mode() === "touch") {
-        state = { kind: "pending", id, hold: setTimeout(() => holdSecondary(id), DISPLAY_TOUCH.holdMs) };
+        state = { kind: "pending", id, hold };
         return;
       }
       const armed = at - lastTap.at <= DISPLAY_TOUCH.doubleTapMs && Math.hypot(x - lastTap.x, y - lastTap.y) <= DISPLAY_TOUCH.slop * 4;
-      state = { kind: "tracking", id, at, moved: false, armed, held: false, lastX: x, lastY: y };
+      lastTap.at = Number.NEGATIVE_INFINITY;
+      state = { kind: "tracking", id, at, hold, moved: false, armed, held: false, lastX: x, lastY: y };
     },
 
-    move(id: number, x: number, y: number) {
+    move(changes: readonly PointChange[]) {
+      // Measure both fingers together: a fast parallel slide must not look like a pinch.
+      for (const { id, x, y } of changes) {
+        const finger = fingers.get(id);
+        if (finger) Object.assign(finger, { x, y });
+      }
+      if (state.kind === "pair") return movePair(state.pair);
+      if (state.kind === "spent" || state.kind === "idle") return;
+      const { id } = state;
       const finger = fingers.get(id);
       if (!finger) return;
-      finger.x = x;
-      finger.y = y;
+      const { x, y } = finger;
       switch (state.kind) {
         case "pending":
-          if (state.id === id && drift(finger) > DISPLAY_TOUCH.slop) {
+          if (drift(finger) > DISPLAY_TOUCH.slop) {
             commitPress(id);
             emit({ type: "drag", x, y });
           }
           return;
         case "pressing":
-          if (state.id === id) emit({ type: "drag", x, y });
+          emit({ type: "drag", x, y });
           return;
         case "tracking": {
-          if (state.id !== id) return;
           if (!state.moved) {
-            if (drift(finger) <= DISPLAY_TOUCH.slop) return;
+            if (drift(finger) <= (state.armed ? DISPLAY_TOUCH.slop : DISPLAY_TOUCH.trackpadSlop)) return;
+            clearPending();
             state.moved = true;
             if (state.armed) {
               state.held = true;
@@ -151,9 +169,6 @@ export function createDisplayTouch({ mode, emit }: { mode: () => DisplayTouchMod
           state.lastY = y;
           return;
         }
-        case "pair":
-          if (state.pair.ids.includes(id)) movePair(state.pair);
-          return;
       }
     },
 
@@ -175,6 +190,7 @@ export function createDisplayTouch({ mode, emit }: { mode: () => DisplayTouchMod
           break;
         case "tracking":
           if (state.id !== id) break;
+          clearPending();
           if (state.held) emit({ type: "drop" });
           else if (!state.moved && at - state.at <= DISPLAY_TOUCH.tapMs) {
             emit({ type: "tap" });

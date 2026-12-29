@@ -43,6 +43,8 @@ import { getResourcePinState, invalidateResourcePinReads, isResourcePinned, setR
 import { createOptimisticWrites } from "../src/data/optimistic-write.ts";
 import { canForkTurn, createCohubClient } from "@neta-art/cohub";
 import { watchDisplay } from "../src/data/live-display.ts";
+import { createDisplayTouch, DISPLAY_TOUCH } from "../src/data/display-touch.ts";
+import { containedRect, FIT_CAMERA, followCamera, hitsField, moveCursor, revealField, toDisplayPoint, toSurfacePoint, typedEvents, zoomCamera } from "../src/data/display-control.ts";
 import { hasFinalAssistantForTurn, isActiveTurnStatus, isTerminalTurnStatus, liveStreamStatusFromPatch, pendingStreamForTurn, shouldShowLiveStream, streamRecoveryFromTail } from "../src/data/chat-stream.ts";
 import { fetchSessionLabels, fetchLabelSessionIds, formatLabelRef, toUserSessionLabels } from "../src/data/session-labels.ts";
 import { sessionAttribution, sessionInitiatorFilterKeys, sessionInitiatorOf } from "../src/data/session-initiator.ts";
@@ -7302,6 +7304,61 @@ assert.equal(await relay.relayToBot(client, { spaceId: "bot", sessionId: "work",
   assert.equal(isMachineRootPath("/home"), false);
 }
 
+// A trackpad drag holds exactly once, and a parallel two-finger swipe never turns into a pinch.
+mock.timers.enable({ apis: ["setTimeout"] });
+try {
+  const intents = [];
+  const pad = createDisplayTouch({ mode: () => "trackpad", emit: (intent) => intents.push(intent) });
+  pad.down(0, 10, 10, 0);
+  mock.timers.tick(DISPLAY_TOUCH.holdMs);
+  pad.up(0, 10, 10, 510);
+  assert.deepEqual(intents.splice(0).map((item) => item.type), ["secondary"]);
+  pad.down(0, 10, 10, 600);
+  pad.up(0, 10, 10, 660);
+  pad.down(0, 10, 10, 700);
+  pad.move([{ id: 0, x: 25, y: 10 }]);
+  mock.timers.tick(DISPLAY_TOUCH.holdMs);
+  pad.cancel(0);
+  assert.deepEqual(intents.splice(0).map((item) => item.type), ["tap", "hold", "move", "drop"]);
+  pad.down(0, 20, 20, 1400);
+  pad.down(1, 100, 20, 1410);
+  pad.move([{ id: 0, x: 50, y: 20 }, { id: 1, x: 130, y: 20 }]);
+  pad.up(0, 50, 20, 1500);
+  pad.up(1, 130, 20, 1510);
+  assert.deepEqual(intents.splice(0), [
+    { type: "pinch", zoom: false, scale: 1, x: 60, y: 20, dx: 30, dy: 0 }, { type: "settle" },
+  ]);
+  pad.down(0, 0, 0, 1600);
+  pad.move([{ id: 0, x: 4, y: 0 }]);
+  pad.up(0, 4, 0, 1640);
+  pad.down(0, 0, 0, 1700);
+  pad.dispose();
+  mock.timers.tick(1000);
+  assert.deepEqual(intents, [{ type: "move", dx: 4, dy: 0 }]);
+} finally { mock.timers.reset(); }
+
+{
+  const frame = { width: 360, height: 230 };
+  const rect = containedRect({ ...frame, left: 0, top: 0 }, 1920, 1080);
+  const center = { x: 0.5, y: 0.5 };
+  const precise = moveCursor(center, 2, 0, rect, FIT_CAMERA);
+  const fast = moveCursor(center, 20, 0, rect, FIT_CAMERA);
+  assert.ok(precise.x > center.x && precise.x < center.x + 2 / frame.width);
+  assert.ok(fast.x > center.x + 20 / frame.width);
+  const zoom = zoomCamera(FIT_CAMERA, 2, 180, 115, rect, frame);
+  const focus = { bounds: [0.76, 0.88, 0.22, 0.04], password: true };
+  const field = { x: 0.87, y: 0.9 };
+  assert.ok(hitsField(field, focus) && !hitsField(center, focus));
+  const view = revealField(zoom, focus, rect, frame);
+  assert.ok(view.scale >= zoom.scale);
+  const at = toSurfacePoint(field, rect, view);
+  assert.ok(at.x > 0 && at.x < frame.width && at.y > 0 && at.y < frame.height);
+  assert.deepEqual(toDisplayPoint(at.x, at.y, rect, view), field);
+  const followed = toSurfacePoint(center, rect, followCamera(view, center, rect, frame));
+  assert.ok(followed.x >= 47 && followed.y >= 47);
+  assert.deepEqual(typedEvents("C", ["Meta"]).map(({ action, key }) => [action, key]), [["down", "Meta"], ["press", "c"], ["up", "Meta"]]);
+}
+
 // Exercise the installed SDK's real signaling with a peer that connects during setRemoteDescription.
 {
   const originals = { WebSocket: globalThis.WebSocket, RTCPeerConnection: globalThis.RTCPeerConnection, MediaStream: globalThis.MediaStream };
@@ -7362,6 +7419,11 @@ assert.equal(await relay.relayToBot(client, { spaceId: "bot", sessionId: "work",
     session.send(events);
     assert.equal(input.length, 0);
     session.rendered(state.stream, 1920, 1080);
+    const focus = { bounds: [0.3, 0.6, 0.2, 0.05], password: true };
+    socket.receive({ type: "focus", focus });
+    assert.deepEqual(state.focus, focus);
+    socket.receive({ type: "focus", focus: null });
+    assert.equal(state.focus, null);
     session.send(events);
     assert.deepEqual(input, [{ events }]);
     socket.receive({ type: "closed", reason: "off" });

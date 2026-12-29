@@ -5,8 +5,10 @@ import { useRef, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { CopyCommandBlock } from "@/src/components/CopyCommandBlock";
+import { DisplayMouseBar } from "@/src/components/DisplayMouseBar";
 import { DisplayTextEntry } from "@/src/components/DisplayTextEntry";
-import { RemoteDisplay } from "@/src/components/RemoteDisplay";
+import { RemoteDisplay, type DisplayControls } from "@/src/components/RemoteDisplay";
+import { useDisplayInput } from "@/src/components/use-display-input";
 import { useToast } from "@/src/components/Toast";
 import { typedEvents, withModifiers, type DisplayModifier } from "@/src/data/display-control";
 import type { DisplayTouchMode } from "@/src/data/display-touch";
@@ -46,12 +48,9 @@ export function LiveDisplayScreen({ title, target }: { title: string; target: Di
   const { t } = useTranslation();
   const toast = useToast();
   const insets = useSafeAreaInsets();
-  const [mode, setMode] = useState<DisplayTouchMode>("touch");
-  const [keyboardOpen, setKeyboardOpen] = useState(false);
-  const [modifiers, setModifiers] = useState<DisplayModifier[]>([]);
   const [zoomed, setZoomed] = useState(false);
   const [interacted, setInteracted] = useState(false);
-  const controls = useRef<{ reset: () => void } | null>(null);
+  const controls = useRef<DisplayControls | null>(null);
 
   const lastInputError = useRef(0);
   const live = useLiveDisplay(target, () => {
@@ -60,10 +59,12 @@ export function LiveDisplayScreen({ title, target }: { title: string; target: Di
     lastInputError.current = now;
     toast({ title: t("display.inputFailed"), tone: "danger" });
   });
-  const { stream, display, size, stats, error } = live;
+  const { stream, display, size, stats, error, focus } = live;
+  const desktop = target.kind === "machine" || !!display?.desktop;
   const controllable = !!size && !!display?.input && !display.needs?.includes("accessibility") && (target.kind === "machine" || target.control);
+  const { mode, changeMode, beginGesture, tap, modifiers, setModifiers, keyboardOpen, openKeyboard, closeKeyboard } = useDisplayInput(controllable, desktop, focus);
   const send = (events: DisplayInputEvent[]) => {
-    setInteracted(true);
+    if (!interacted) setInteracted(true);
     live.send(events);
   };
 
@@ -92,6 +93,7 @@ export function LiveDisplayScreen({ title, target }: { title: string; target: Di
 
   const subtitle = stats ? t("display.stats", { fps: stats.fps.toFixed(stats.fps < 10 ? 1 : 0), ms: String(stats.ms) }) : size ? t("display.live") : undefined;
   const notice = display ? displayNotice(display, t) : null;
+  const shortcut: DisplayModifier = display?.platform === "macos" ? "Meta" : "Control";
   const platformLabels = MODIFIER_LABELS[display?.platform === "macos" || display?.platform === "windows" ? display.platform : "other"];
   const modifierOrder: DisplayModifier[] = display?.platform === "macos" ? ["Meta", "Control", "Alt", "Shift"] : ["Control", "Alt", "Meta", "Shift"];
 
@@ -102,7 +104,7 @@ export function LiveDisplayScreen({ title, target }: { title: string; target: Di
       title={title}
       subtitle={subtitle}
       onBack={() => router.back()}
-      actions={<IconButton name="zoom-out" label={t("display.fit")} disabled={!zoomed || !size} onPress={() => controls.current?.reset()} />}
+      actions={<IconButton name={zoomed ? "zoom-out" : "zoom-in"} label={t(zoomed ? "display.fit" : "display.zoomIn")} disabled={!size} onPress={() => { setInteracted(true); controls.current?.toggleZoom(); }} />}
     />
     {notice ? <Text className="px-4 py-2 text-caption text-fg-muted">{notice}</Text> : null}
     <View className="flex-1">
@@ -113,6 +115,9 @@ export function LiveDisplayScreen({ title, target }: { title: string; target: Di
         width={size?.width ?? display?.width ?? 0}
         height={size?.height ?? display?.height ?? 0}
         mode={mode}
+        field={keyboardOpen ? focus : null}
+        onGestureStart={() => { beginGesture(); setInteracted(true); }}
+        onTap={tap}
         controllable={controllable}
         fineScroll={display?.platform === "macos"}
         modifiers={modifiers}
@@ -134,25 +139,34 @@ export function LiveDisplayScreen({ title, target }: { title: string; target: Di
         {error.code !== "native_required" && error.code !== "forbidden" ? <PrimaryButton label={t("common.retry")} icon="refresh" variant="secondary" onPress={live.retry} /> : null}
       </View> : !size ? <View className="absolute inset-0 bg-background"><LoadingState label={t("display.connecting")} /></View> : null}
     </View>
-    {keyboardOpen && controllable ? <View className="border-t border-border bg-background">
+    {keyboardOpen ? <View className="border-t border-border bg-background">
       <ScrollView horizontal keyboardShouldPersistTaps="always" showsHorizontalScrollIndicator={false} contentContainerClassName="gap-1.5 px-3 py-2">
         {modifierOrder.map((key) => <KeyChip key={key} label={platformLabels[key]} accessibilityLabel={key} active={modifiers.includes(key)} onPress={() => toggleModifier(key)} />)}
         <View className="w-px self-stretch bg-border mx-1" />
-        {KEYS.map((item) => <KeyChip key={item.key} label={item.label} accessibilityLabel={item.a11y ? t(item.a11y) : item.label} onPress={() => pressKey(item.key)} />)}
+        {KEYS.slice(0, 2).map(({ key, label }) => <KeyChip key={key} label={label} accessibilityLabel={label} onPress={() => pressKey(key)} />)}
+        {desktop ? ["a", "c", "v", "z", "f"].map((key) => {
+          const label = `${platformLabels[shortcut]}${shortcut === "Meta" ? "" : "+"}${key.toUpperCase()}`;
+          return <KeyChip key={key} label={label} accessibilityLabel={label} onPress={() => {
+            send(typedEvents(key, [shortcut]));
+            setModifiers([]);
+          }} />;
+        }) : null}
+        {KEYS.slice(2).map((item) => <KeyChip key={item.key} label={item.label} accessibilityLabel={item.a11y ? t(item.a11y) : item.label} onPress={() => pressKey(item.key)} />)}
       </ScrollView>
-      <DisplayTextEntry placeholder={t("display.typePlaceholder")} sendLabel={t("display.typeSend")} onText={typeText} onKey={pressKey} />
+      <DisplayTextEntry key={focus?.password ? "password" : "text"} password={!!focus?.password} onText={typeText} onKey={pressKey} onPaste={() => void paste()} onClose={closeKeyboard} onEdit={openKeyboard} />
+    </View> : controllable ? <View className="gap-2 border-t border-border bg-background px-3 pt-2" style={{ paddingBottom: Math.max(insets.bottom, 8) }}>
+      {mode === "trackpad" ? <DisplayMouseBar controls={controls} /> : null}
+      <View className="flex-row items-center gap-2">
+        {desktop ? <Segmented<DisplayTouchMode>
+          className="flex-1"
+          value={mode}
+          onChange={(next) => { changeMode(next); setInteracted(false); }}
+          options={[{ value: "touch", label: t("display.mode.touch") }, { value: "trackpad", label: t("display.mode.trackpad") }]}
+        /> : <View className="flex-1" />}
+        <IconButton name="copy" label={t("display.paste")} onPress={() => void paste()} />
+        <IconButton name="type" label={t("display.keyboard")} onPress={() => { setInteracted(true); openKeyboard(); }} />
+      </View>
     </View> : null}
-    <View className="flex-row items-center gap-2 border-t border-border bg-background px-3 pt-2" style={{ paddingBottom: keyboardOpen && controllable ? 8 : Math.max(insets.bottom, 8) }}>
-      <Segmented<DisplayTouchMode>
-        className="flex-1"
-        value={mode}
-        onChange={setMode}
-        disabled={!controllable}
-        options={[{ value: "touch", label: t("display.mode.touch") }, { value: "trackpad", label: t("display.mode.trackpad") }]}
-      />
-      <IconButton name="copy" label={t("display.paste")} disabled={!controllable} onPress={() => void paste()} />
-      <IconButton name="type" label={t("display.keyboard")} tone={keyboardOpen ? "active" : "default"} disabled={!controllable} onPress={() => { setInteracted(true); setKeyboardOpen((open) => !open); }} />
-    </View>
   </Screen>;
 }
 
@@ -188,7 +202,7 @@ function KeyChip({ label, accessibilityLabel, active = false, onPress }: { label
     accessibilityLabel={accessibilityLabel}
     accessibilityState={{ selected: active }}
     onPress={onPress}
-    className={`min-h-9 min-w-10 items-center justify-center rounded-sm px-2.5 ${active ? "bg-accent-soft" : "bg-surface-raised active:bg-surface-pressed"}`}
+    className={`min-h-11 min-w-11 items-center justify-center rounded-sm px-2.5 ${active ? "bg-accent-soft" : "bg-surface-raised active:bg-surface-pressed"}`}
     style={{ borderCurve: "continuous" }}
   >
     <Text className={`text-subhead font-medium ${active ? "text-accent" : "text-fg"}`}>{label}</Text>

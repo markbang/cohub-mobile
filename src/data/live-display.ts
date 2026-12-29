@@ -4,11 +4,12 @@ export type DisplayFailure = { code: string; message?: string };
 export type LiveDisplay = {
   stream: DisplayLink["stream"];
   display: DisplayInfo | null;
+  focus: DisplayLink["focus"];
   size: { width: number; height: number } | null;
   stats: { fps: number; ms: number } | null;
   error: DisplayFailure | null;
 };
-export const connecting: LiveDisplay = { stream: null, display: null, size: null, stats: null, error: null };
+export const connecting: LiveDisplay = { stream: null, display: null, focus: null, size: null, stats: null, error: null };
 
 const RETRIES = [1_000, 3_000, 8_000];
 const TRANSIENT = new Set(["lost", "failed", "idle", "shutdown", "connect_timeout", "busy", "offline", "sandbox_offline"]);
@@ -81,8 +82,9 @@ export function watchDisplay({ open, machine, update, inputFailed }: Options) {
             }).catch(() => undefined);
           }, 2_000);
         }
-        show({ ...state, display: link.display, stream });
+        show({ ...state, display: link.display, focus: link.focus, stream });
       };
+      link.on("focus", sync);
       link.on("state", sync);
       link.on("stream", sync);
       link.on("display", sync);
